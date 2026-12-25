@@ -4,6 +4,8 @@
 
 不依赖任何第三方包，不上传文件，只监听 `127.0.0.1` 本机回环地址。
 
+> **Windows 免安装版**：到 [Releases](https://github.com/a111111111111-a/HTML-PPTX/releases) 下载 `HTML-PPTX.exe` 双击即可使用，不需要安装 Python。
+
 
 ---
 
