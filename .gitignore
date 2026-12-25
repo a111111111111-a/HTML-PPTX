@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+tests/_e2e_root/
+.ppt-editor-backups/
+docs/screenshots/

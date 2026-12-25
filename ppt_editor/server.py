@@ -1,0 +1,517 @@
+"""HTML 演示编辑器 · 本地 HTTP 服务（Python 标准库，无第三方依赖）。"""
+
+from __future__ import annotations
+
+import html as html_module
+import json
+import mimetypes
+import os
+import posixpath
+import re
+import secrets
+import sys
+import threading
+import urllib.parse
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path, PurePosixPath
+
+from . import __version__
+from . import decks as decklib
+
+APP_DIR = Path(__file__).resolve().parent.parent
+WEB_DIR = APP_DIR / "web"
+MAX_BODY = 80 * 1024 * 1024  # 80 MB：足够 4K 单文件离线版整包写回
+
+EXTRA_MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+}
+
+
+def _mime_for(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in EXTRA_MIME:
+        return EXTRA_MIME[ext]
+    guess, _ = mimetypes.guess_type(str(path))
+    return guess or "application/octet-stream"
+
+
+def _quote_path(rel: str) -> str:
+    return urllib.parse.quote(rel, safe="/")
+
+
+class AppState:
+    def __init__(self, root: Path, token: str):
+        self.root = Path(root).resolve()
+        self.token = token
+        self.lock = threading.RLock()
+        # 启动时通过磁盘路径直接指定某份 HTML 时，网页会跳过选择页自动打开它
+        self.initial_deck: str | None = None
+
+    def set_root(self, path: str) -> Path:
+        p = Path(path).expanduser()
+        if not p.is_absolute():
+            p = (self.root / p)
+        p = p.resolve()
+        if not p.is_dir():
+            raise decklib.DeckError(f"目录不存在：{path}")
+        with self.lock:
+            self.root = p
+            self.initial_deck = None
+        return p
+
+
+def _deck_urls(deck_id: str, kind: str) -> dict[str, str]:
+    # 当扫描目录本身就是一份多文件工程时，ID 为 "."（相对根目录）
+    if deck_id in ("", "."):
+        if kind == "multi":
+            return {"baseUrl": "/raw/slides/", "shellUrl": "/raw/index.html"}
+        return {"baseUrl": "/raw/", "shellUrl": "/raw/"}
+    q = _quote_path(deck_id)
+    if kind == "multi":
+        return {
+            "baseUrl": f"/raw/{q}/slides/",
+            "shellUrl": f"/raw/{q}/index.html",
+        }
+    parent = PurePosixPath(deck_id).parent.as_posix()
+    base = "/raw/" + (_quote_path(parent) + "/" if parent not in ("", ".") else "")
+    return {"baseUrl": base, "shellUrl": f"/raw/{q}"}
+
+
+def _bootstrap_payload(state: AppState) -> dict:
+    root = state.root
+    return {
+        "token": state.token,
+        "root": str(root),
+        "rootName": root.name or str(root),
+        "decks": decklib.discover_decks(root),
+        "version": __version__,
+        "sep": os.sep,
+        "home": str(Path.home()),
+        "initialDeck": state.initial_deck,
+    }
+
+
+def _inject_preview_html(html: str, base_url: str, shared_css: str = "") -> str:
+    """把一页 slide 的 HTML 变成独立的预览文档（补 base 与共享 CSS）。"""
+    injection = '<base data-ppt-preview-base href="' + html_module.escape(base_url, quote=True) + '">'
+    if shared_css:
+        injection += "<style data-ppt-preview-shared>" + shared_css + "</style>"
+    m = re.search(r"<head\b[^>]*>", html, re.IGNORECASE)
+    if m:
+        return html[:m.end()] + injection + html[m.end():]
+    m = re.search(r"<html\b[^>]*>", html, re.IGNORECASE)
+    if m:
+        return html[:m.end()] + "<head>" + injection + "</head>" + html[m.end():]
+    return injection + html
+
+
+def _list_dirs(path_str: str) -> dict:
+    """列出目录的子文件夹（用于界面里的目录选择器）。path 为空 → Windows 驱动器列表。"""
+    if not path_str:
+        drives = []
+        if os.name == "nt":
+            for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                candidate = f"{letter}:\\"
+                if os.path.isdir(candidate):
+                    drives.append({"name": candidate, "path": candidate})
+        if not drives:
+            p = Path.home()
+            return {
+                "path": str(p),
+                "parent": str(p.parent) if p.parent != p else "",
+                "dirs": [{"name": d.name, "path": str(d)} for d in sorted(p.iterdir()) if d.is_dir()],
+            }
+        return {"path": "", "parent": "", "dirs": drives, "drives": True}
+
+    p = Path(path_str).expanduser()
+    try:
+        if p.is_file():
+            p = p.parent
+        p = p.resolve()
+    except OSError as exc:
+        raise decklib.DeckError(f"无法访问目录：{path_str}") from exc
+    if not p.is_dir():
+        raise decklib.DeckError(f"目录不存在：{path_str}")
+    dirs = []
+    try:
+        for child in sorted(p.iterdir(), key=lambda c: c.name.lower()):
+            try:
+                if child.is_dir() and not child.name.startswith(".") and child.name not in (
+                    "node_modules", "__pycache__", decklib.BACKUP_DIRNAME
+                ):
+                    dirs.append({"name": child.name, "path": str(child)})
+            except OSError:
+                continue
+    except OSError as exc:
+        raise decklib.DeckError(f"无法读取目录：{path_str}") from exc
+    parent = "" if p.parent == p else str(p.parent)
+    return {
+        "path": str(p),
+        "parent": parent,
+        "dirs": dirs,
+        "drives": os.name == "nt" and p.parent == p,
+    }
+
+
+class EditorHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, addr: tuple[str, int], state: AppState):
+        self.state = state
+        super().__init__(addr, Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = f"HtmlPptEditor/{__version__}"
+    protocol_version = "HTTP/1.1"
+
+    # -- 基础收发 ---------------------------------------------------------
+    def log_message(self, fmt, *args):  # noqa: D401
+        if os.environ.get("PPT_EDITOR_DEBUG"):
+            super().log_message(fmt, *args)
+
+    def _send_bytes(self, status: int, body: bytes, content_type: str,
+                    extra: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if extra:
+            for k, v in extra.items():
+                self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _send_json(self, obj, status: int = 200) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, body, "application/json; charset=utf-8",
+                         {"Cache-Control": "no-store"})
+
+    def _send_error_json(self, status: int, message: str) -> None:
+        self._send_json({"error": message}, status)
+
+    def _read_json(self) -> dict:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return {}
+        if length > MAX_BODY:
+            raise decklib.DeckError("请求内容过大")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise decklib.DeckError(f"请求不是合法的 JSON：{exc}") from exc
+        if not isinstance(data, dict):
+            raise decklib.DeckError("请求 JSON 必须是对象")
+        return data
+
+    def _check_token(self) -> bool:
+        token = self.headers.get("X-Editor-Token") or ""
+        return bool(token) and secrets.compare_digest(token, self.server.state.token)
+
+    # -- 路由 -------------------------------------------------------------
+    def do_GET(self):  # noqa: N802
+        try:
+            self._route_get()
+        except decklib.DeckNotFound as exc:
+            self._send_error_json(404, str(exc))
+        except decklib.DeckError as exc:
+            self._send_error_json(400, str(exc))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            self._send_error_json(500, f"服务器错误：{exc}")
+
+    def do_POST(self):  # noqa: N802
+        try:
+            self._route_post()
+        except decklib.DeckNotFound as exc:
+            self._send_error_json(404, str(exc))
+        except decklib.DeckError as exc:
+            self._send_error_json(400, str(exc))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            self._send_error_json(500, f"服务器错误：{exc}")
+
+    def do_HEAD(self):  # noqa: N802
+        # 本编辑器只处理 GET/POST；HEAD 返回 501 即可
+        self.send_response(501)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _route_get(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        state: AppState = self.server.state
+
+        if path in ("/", "/index.html"):
+            return self._serve_web_file("index.html")
+        if path.startswith("/static/"):
+            return self._serve_web_file(path[len("/static/"):])
+
+        if path == "/api/health":
+            return self._send_json({"ok": True, "version": __version__})
+        if path == "/api/bootstrap":
+            with state.lock:
+                return self._send_json(_bootstrap_payload(state))
+        if path == "/api/deck":
+            deck_id = (query.get("id") or [""])[0]
+            with state.lock:
+                root = state.root
+                deck = decklib.load_deck(root, deck_id)
+                deck.update(_deck_urls(deck_id, deck["kind"]))
+            return self._send_json({"deck": deck})
+        if path == "/api/listdirs":
+            return self._send_json(_list_dirs((query.get("path") or [""])[0]))
+        if path == "/api/backups":
+            deck_id = (query.get("id") or [""])[0]
+            with state.lock:
+                return self._send_json({"backups": decklib.list_backups(state.root, deck_id)})
+        if path == "/api/slide-preview":
+            # 返回可直接放进 iframe 的单页预览（独立文档：注入 base + 共享 CSS，脚本照常运行）
+            deck_id = (query.get("id") or [""])[0]
+            try:
+                idx = int((query.get("index") or ["0"])[0])
+            except ValueError:
+                raise decklib.DeckError("index 必须是数字")
+            with state.lock:
+                deck = decklib.load_deck(state.root, deck_id)
+                urls = _deck_urls(deck_id, deck["kind"])
+            if idx < 0 or idx >= len(deck["slides"]):
+                raise decklib.DeckNotFound("幻灯片不存在")
+            html = deck["slides"][idx]["html"]
+            doc = _inject_preview_html(html, urls["baseUrl"], deck.get("sharedCss") or "")
+            return self._send_bytes(200, doc.encode("utf-8"), "text/html; charset=utf-8",
+                                    {"Cache-Control": "no-store"})
+        if path.startswith("/raw/"):
+            rel = urllib.parse.unquote(path[len("/raw/"):])
+            return self._serve_raw(rel)
+        self._send_error_json(404, "接口不存在")
+
+    def _route_post(self):
+        if not self._check_token():
+            return self._send_error_json(403, "缺少或无效的编辑器令牌（请刷新页面）")
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        state: AppState = self.server.state
+        data = self._read_json()
+
+        if path == "/api/root":
+            raw = str(data.get("path") or "")
+            with state.lock:
+                probe = Path(raw).expanduser() if raw else state.root
+                if not probe.is_absolute():
+                    probe = state.root / probe
+                try:
+                    probe = probe.resolve()
+                except OSError:
+                    probe = None
+                if probe is not None and probe.is_file():
+                    # 允许直接输入 .html 文件：扫描其所在目录，并直接打开这份文稿
+                    if probe.suffix.lower() not in (".html", ".htm"):
+                        raise decklib.DeckError("这是一个文件，不是目录，也不是 HTML 文件")
+                    state.set_root(str(probe.parent))
+                    state.initial_deck = decklib.deck_id_for_file(probe.parent, probe)
+                else:
+                    state.set_root(raw)
+                payload = _bootstrap_payload(state)
+            return self._send_json(payload)
+
+        if path == "/api/save":
+            deck_id = str(data.get("id") or "")
+            if not deck_id:
+                raise decklib.DeckError("缺少文稿 ID")
+            with state.lock:
+                result = decklib.save_deck(state.root, deck_id, data)
+            return self._send_json(result)
+
+        if path == "/api/backup/restore":
+            deck_id = str(data.get("id") or "")
+            name = str(data.get("name") or "")
+            if not deck_id:
+                raise decklib.DeckError("缺少文稿 ID")
+            with state.lock:
+                result = decklib.restore_backup(state.root, deck_id, name)
+            return self._send_json(result)
+
+        self._send_error_json(404, "接口不存在")
+
+    # -- 文件服务 ---------------------------------------------------------
+    def _serve_web_file(self, rel: str):
+        rel = urllib.parse.unquote(rel)
+        target = (WEB_DIR / rel).resolve()
+        if not target.is_file() or not decklib._is_under(target, WEB_DIR):
+            return self._send_error_json(404, "页面资源不存在")
+        body = target.read_bytes()
+        self._send_bytes(200, body, _mime_for(target), {"Cache-Control": "no-cache"})
+
+    def _resolve_raw(self, rel: str) -> Path | None:
+        rel = rel.replace("\\", "/").lstrip("/")
+        root = self.server.state.root
+        # 逐段规范化，拒绝任何越界
+        normalized = posixpath.normpath("/" + rel).lstrip("/")
+        target = (root / normalized).resolve()
+        if not decklib._is_under(target, root):
+            return None
+        if target.is_dir():
+            index = target / "index.html"
+            if index.is_file():
+                return index
+            return None
+        if not target.is_file():
+            return None
+        return target
+
+    def _serve_raw(self, rel: str):
+        target = self._resolve_raw(rel)
+        if target is None:
+            return self._send_error_json(404, "文件不存在")
+        try:
+            size = target.stat().st_size
+        except OSError:
+            return self._send_error_json(404, "文件不存在")
+        mime = _mime_for(target)
+        range_header = self.headers.get("Range")
+        extra = {
+            "Cache-Control": "no-store",
+            "Accept-Ranges": "bytes",
+        }
+        start, end = 0, size - 1
+        status = 200
+        if range_header and range_header.startswith("bytes="):
+            spec = range_header[6:].split(",")[0].strip()
+            try:
+                a, b = spec.split("-", 1)
+                if a == "":
+                    start = max(0, size - int(b))
+                    end = size - 1
+                else:
+                    start = int(a)
+                    end = int(b) if b else size - 1
+                start = max(0, min(start, size - 1))
+                end = max(start, min(end, size - 1))
+                status = 206
+                extra["Content-Range"] = f"bytes {start}-{end}/{size}"
+            except Exception:  # noqa: BLE001
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        length = end - start + 1 if size else 0
+        try:
+            with target.open("rb") as fh:
+                fh.seek(start)
+                data = fh.read(length)
+        except OSError:
+            return self._send_error_json(404, "文件不存在")
+        self._send_bytes(status, data, mime, extra)
+
+
+def _port_is_free(port: int) -> bool:
+    """Windows 的 SO_REUSEADDR 会允许多个 socket 绑定同一端口，所以先主动探测一下。"""
+    import socket as socketlib
+
+    probe = socketlib.socket(socketlib.AF_INET, socketlib.SOCK_STREAM)
+    try:
+        probe.settimeout(0.25)
+        return probe.connect_ex(("127.0.0.1", port)) != 0
+    except OSError:
+        return True
+    finally:
+        probe.close()
+
+
+def create_server(root: Path | str, port: int = 0,
+                  initial_deck: str | None = None) -> tuple[EditorHTTPServer, str]:
+    root = Path(root).expanduser().resolve()
+    if not root.is_dir():
+        raise decklib.DeckError(f"目录不存在：{root}")
+    token = secrets.token_urlsafe(24)
+    state = AppState(root, token)
+    state.initial_deck = initial_deck
+    if port:
+        server = EditorHTTPServer(("127.0.0.1", port), state)
+    else:
+        # 优先 8765；被占用则让系统分配一个空闲端口
+        server = None
+        if _port_is_free(8765):
+            try:
+                server = EditorHTTPServer(("127.0.0.1", 8765), state)
+            except OSError:
+                server = None
+        if server is None:
+            server = EditorHTTPServer(("127.0.0.1", 0), state)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    return server, url
+
+
+def serve(root: Path | str, port: int = 0, open_browser: bool = True,
+          initial_deck: str | None = None) -> None:
+    server, url = create_server(root, port, initial_deck=initial_deck)
+    state: AppState = server.state
+    line = "=" * 64
+    print(line)
+    print(f"  HTML 演示编辑器  v{__version__}  ·  WPS 风格本地编辑器")
+    print(f"  编辑目录：{state.root}")
+    if initial_deck:
+        shown = (state.root.name or str(state.root)) if initial_deck in (".", "") else initial_deck
+        print(f"  直接打开：{shown}")
+    print(f"  打开地址：{url}")
+    print("  停止服务：Ctrl + C")
+    # 顺手把发现的演示列出来（只读，最多 10 条）
+    kind_label = {"multi": "多文件工程", "single": "单文件离线版", "page": "单页 HTML"}
+    try:
+        found = decklib.discover_decks(state.root)
+    except Exception:  # noqa: BLE001
+        found = []
+    if found:
+        print(f"  发现 {len(found)} 份 HTML 演示：")
+        for idx, d in enumerate(found[:10]):
+            extra = " …" if idx == 9 and len(found) > 10 else ""
+            print(f"    · [{kind_label.get(d['kind'], d['kind'])}] {d['title']}（{d['slideCount']} 页）{extra}")
+    else:
+        print("  提示：该目录下没有发现 HTML 演示，可以在打开的页面里输入其他路径。")
+    print(line)
+    sys.stdout.flush()
+    if open_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        print("\n正在关闭编辑器服务…")
+    finally:
+        server.shutdown()
+        server.server_close()

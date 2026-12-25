@@ -1,3 +1,314 @@
-# HTML-PPTX
+# HTML 演示编辑器 · WPS 风格（Python）
 
-Initializing...
+一个用 **Python 标准库** 写的本地 HTML PPT 编辑器：在浏览器里用类似 WPS 演示的界面，直接打开、编辑、保存、放映当前目录里的 HTML 幻灯片工程。
+
+不依赖任何第三方包，不上传文件，只监听 `127.0.0.1` 本机回环地址。
+
+
+---
+
+## 目录
+
+- [快速开始](#快速开始)
+- [它认识哪些 HTML 演示](#它认识哪些-html-演示)
+- [功能一览](#功能一览)
+- [第三方样式 / 动效库兼容（特效选项卡）](#第三方样式--动效库兼容特效选项卡)
+- [快捷键](#快捷键)
+- [编辑与放映为什么可以兼得](#编辑与放映为什么可以兼得)
+- [数据安全与备份](#数据安全与备份)
+- [项目结构](#项目结构)
+- [测试](#测试)
+- [已知限制](#已知限制)
+
+---
+
+## 快速开始
+
+**环境要求**：Python 3.10+（Windows / macOS / Linux 均可），浏览器推荐 Edge / Chrome 120+。
+
+### 启动时输入路径
+
+```powershell
+python html_ppt_editor.py
+```
+
+不传目录时，启动后会先在终端提示输入要编辑的路径：
+
+```
+──────────────────────────────────────────────────────────────
+  HTML 演示编辑器 · 启动
+──────────────────────────────────────────────────────────────
+  当前目录：C:\Users\Lenovo\Documents\deepseek-harness\default-workspace
+  请输入要编辑的 HTML 演示所在目录（直接回车使用当前目录）
+  可以输入文件夹路径，也可以输入某个 .html 文件的路径；输入 q 退出。
+
+  路径 > C:\Users\Lenovo\Desktop\1
+```
+
+- **直接回车** = 扫描当前目录；可输入 / 粘贴任意目录路径（前后带引号也行，`~`、`%USERPROFILE%` 等会展开）；
+- 也可以直接输入某个 **`.html` 文件**（如 `…\deck-3k\index.html`）：会扫描它所在目录，并**在网页里直接打开这份演示**；
+- 输入错误会重新提示，输入 `q` 退出；
+- 进入网页后仍可以随时改路径：主页「当前扫描目录」下方的**路径输入框**，输入目录或 `.html` 文件路径后按回车 / 点「打开」即可（还保留「浏览文件夹…」目录选择器）；
+- 也可以跳过提示，直接在命令行给参数：
+
+```powershell
+python html_ppt_editor.py "C:\Users\Lenovo\Desktop\1"
+python html_ppt_editor.py "C:\Users\Lenovo\Desktop\1\deck-3k\index.html"   # 直接打开这份演示
+python html_ppt_editor.py --ask                                          # 给了参数也强制提示
+python html_ppt_editor.py "C:\Users\Lenovo\Desktop\1" --port 8765 --no-browser
+```
+
+启动后终端会打印地址（默认优先 `8765`，被占用会自动换一个空闲端口）、发现的演示摘要，并自动打开浏览器。
+
+Windows 也可以直接 **双击 `启动HTML演示编辑器.bat`**（会进入上面的路径提示）；把任意文件夹或 `.html` 文件拖到 bat 上，则用该路径直接启动、跳过提示。
+
+> 扫描目录只会被**只读扫描**；只有点击「保存」时才会写回你正在编辑的那一份文稿。
+
+---
+
+## 它认识哪些 HTML 演示
+
+参考目录里就同时存在三种形态，本编辑器全部支持：
+
+| 形态 | 识别方式 | 参考目录里的例子 | 保存时做什么 |
+|---|---|---|---|
+| **多文件工程** `multi` | 目录含 `index.html`（里面有 `window.DECK_MANIFEST`）+ `slides/*.html` | `deck-3k/`（2880×1620，15 页）；`design-demos/dir-1..3`（1920×1080） | 写回 `slides/*.html`，并更新 `index.html` 里的 `DECK_MANIFEST`（顺序 / 标签 / 新文件 / 删页） |
+| **单文件离线版** `single` | 单个 HTML 内有 `window.EMBEDDED_SLIDES`、`window.SHARED_CSS`、`window.DECK_MANIFEST` | `初二十五班…_3K离线版.html`（2880×1620）、`…_4K离线版.html`（3840×2160） | 重建 `EMBEDDED_SLIDES` / `DECK_MANIFEST` 并写回同一个 HTML |
+| **单页 HTML** `page` | 其余 `.html` | — | 直接写回，按 1 页处理（不支持增删页） |
+
+解析细节：
+
+- 自动从 `index.html` / 外壳里读取画布尺寸：`window.DECK_WIDTH` / `DECK_HEIGHT` 或 `var W = 2880, H = 1620;`；
+- `DECK_MANIFEST` 同时兼容两种写法：标准 JSON，以及 `design-demos/dir-*` 中的宽松 JS 字面量（未加引号的 key、单引号、尾逗号、注释）；
+- 扫描时自动跳过 `.git`、`node_modules`、`__pycache__`、`.ppt-editor-backups` 和隐藏目录；编辑器自身的页面用 `<meta name="generator" content="html-ppt-editor-shell">` 标记后不会被误当成演示；
+- 当扫描目录本身就是一份多文件工程时（例如把 `deck-3k` 当根目录），该文稿的 ID 为 `.`，同样可编辑。
+
+---
+
+## 功能一览
+
+### 主页（选择文稿）
+
+- 自动扫描当前目录（含子目录）的 HTML 演示，卡片显示**第一页真实缩略预览**、类型、页数、画布尺寸、文件大小、修改时间；
+- 顶部有**路径输入框**：直接粘贴目录或 `.html` 文件路径，按回车 / 点「打开」立即切换扫描目录；输入 `.html` 文件会直接打开那份演示；
+- 「浏览文件夹…」打开目录选择器：可以逐级浏览、直接输入路径、查看 Windows 驱动器；「重新扫描」可刷新结果；
+- 只有 1 份文稿时会自动打开；URL 记住当前 `#deck=…&slide=…`，刷新页面不丢位置。
+
+
+### 编辑器（WPS 演示风格三栏布局）
+
+- **顶部标题栏**：返回 / 文稿标题 / 保存状态（已保存 · 未保存 · 保存中 · 保存失败）/ 历史备份 / 保存 / 放映；
+- **功能区（Ribbon）**：`开始`、`插入`、`特效`、`放映`、`视图` 五个选项卡，分组、分隔线、图标按钮与 WPS 演示的“开始”页签布局类似；
+- **左侧**：幻灯片缩略图列表（可拖拽排序、可切换）、`大纲` 页签（按页列出文字，可搜索并点击定位）、底部「新建幻灯片 / 复制当前页」；
+- **中间**：真正的幻灯片画布（原生 2880×1620 / 3840×2160 等比缩放，不是截图），带选择框、8 个缩放控制点、上一页 / 下一页悬浮按钮、缩放比例显示；
+- **右侧**：`对象属性`（字体 / 字号 / 颜色 / 对齐 / 填充 / 位置大小 / 选择父级 / 删除）与 `幻灯片`（页面标签 / 页面背景 / 文稿信息 / 复制 / 删除）；
+- **底部状态栏**：文稿类型、页码、画布尺寸、当前选中信息、缩放滑杆、适应窗口。
+
+
+### 能编辑什么
+
+- **文字**：单击选中文本块（标题内的 `mark-yellow` 强调 span 仍视为整个标题），**再次单击或双击进入文字编辑**（直接在画布上带光标改字、换行），`Esc` 结束；改动即时生效。
+- **字体**：字体（思源宋体 / 思源黑体 / 微软雅黑 / 等线 / 宋体 / 黑体 / 楷体 / 手写体 / Archivo Narrow / Georgia / Arial / Times New Roman）、字号（输入框 + `A+` / `A−`）、**B** / *I* / <u>U</u> / ~~S~~、文字颜色、填充 / 高亮色、左中右 / 两端对齐、行距、字间距。
+- **对象**：`上移一层` / `下移一层`（改 z-index）、`选择父级`、`清除格式`（清文字/填充内联样式）、`删除对象`、方向键 1px 微调（Shift 为 10px）。
+- **移动**：在画布上直接**拖动**对象，内部用 CSS `translate` 记录偏移，不破坏原有网格 / 弹性布局。
+- **缩放**：选中对象后拖动 **8 个控制点**（含四角 / 四边）改变宽高，支持内容盒 / 边框盒换算。
+- **位置与大小**：右侧输入 `X / Y / W / H`（画布像素）；「还原位置」「还原尺寸」移除对应内联样式。
+- **幻灯片**：新建空白页（自动沿用当前主题背景色、文字色、字体、强调色与共享 CSS 链接，得到类似 WPS 的「新页面」）、复制当前页、删除、上移 / 下移、拖拽缩略图排序；修改页面标签（显示在缩略图与放映进度上）。
+- **插入**：文本框、矩形、图片（Base64 内嵌，离线可用）、分隔线；也可「替换图片」。
+- **背景**：给当前 `body` 设置 / 移除内联背景色。
+- **撤销 / 重做**：文字、样式、移动、缩放、增删改排序幻灯片等全部可撤销（内容历史最多 80 步，结构历史 50 步）。
+- **大纲 / 搜索**：左侧「大纲」页签按页提取可读文字（最多约 28 条 / 页），输入关键词过滤，点击结果跳到对应页并选中对应元素。
+- **预览当前页**（放映选项卡）：以模态框运行当前页的真实脚本与交互，显示**未保存**的最新内容；`Esc` 关闭。
+- **放映**：`F5` 保存后在新标签页用参考演示**原有的外壳**（`index.html` / 离线单文件）全屏放映；`Shift+F5` 从当前页开始。原有倒计时、触控画板、翻牌、视频、翻页等交互完全保留。
+- **历史备份**：标题栏的时钟图标可列出旧版本并一键恢复（恢复前还会自动再备份一次当前状态）。
+
+
+---
+
+## 第三方样式 / 动效库兼容（特效选项卡）
+
+功能区新增了 **`特效`** 选项卡，用来把常见的外部样式 / 动效库接进普通 HTML 幻灯片（不需要 React、不需要构建工具）：
+
+
+### Vanilla-Tilt.js（3D 倾斜）
+
+- **引入当前页**：把 Vanilla-Tilt 1.8.1（MIT）**内联**进当前页 `<body>` 末尾（约 9 KB 的脚本，离线可用，不依赖 CDN）；
+- 选中任意对象 → **应用到选中**：给该元素写上 `data-tilt`、`data-tilt-max="12"`、`data-tilt-speed="400"`、`data-tilt-glare`、`data-tilt-max-glare="0.25"`、`data-tilt-perspective="900"`、`data-tilt-scale="1.02"`；再点一次（按钮变为「移除 3D 倾斜」）移除这些属性；
+- 脚本放在 body 末尾，Vanilla-Tilt 会自动 `init(document.querySelectorAll("[data-tilt]"))`；在「预览当前页」或放映时，鼠标移上去即可看到透视倾斜 + 眩光。
+- 也兼容你自己写的其他 Vanilla-Tilt 用法（`new VanillaTilt(...)`、`data-tilt-*` 属性都原样保留）。
+
+
+### Liquid Glass（液态玻璃 / glassmorphism）
+
+- `github.com/bilalgursen/liquid-glass` 原版是一套 **React 19 + Tailwind CSS v4 + shadcn** 的 WebGL 控件（按钮 / 开关 / 滑块是折射 WebGL 镜头）；普通静态 HTML 无法直接加载它那种 `.tsx` 组件；
+- 因此编辑器内置了一套 **纯 CSS 兼容层**：给选中对象加上 `data-liquid-glass`，并在当前页 `<head>` 注入一份 `<style data-ppt-effect="liquid-glass">` —— `backdrop-filter: blur(22px) saturate(175%)`、半透明渐变、镜面高光 `::before`、圆角、内阴影与悬停浮起；不需要 React / Tailwind，任意 HTML 都能用；
+- 选中对象 → **Liquid Glass 卡片 → 应用到选中**；再点一次（按钮变为「移除玻璃效果」）移除属性（样式表留在页里，不影响别的元素）。
+- 这是**视觉兼容层**，不是原版 WebGL 折射组件；如需原版 React 控件需另外搭建 React 19 环境（本编辑器不负责）。
+
+
+### 自定义样式 / 脚本注入（支持「这种」其他库）
+
+点 **自定义样式 / 脚本 → 打开注入窗口…**，可以把任意第三方库或自己的代码片段加到当前页：
+
+| 输入 | 注入方式 |
+|---|---|
+| 样式表 URL（可多个） | `<link rel="stylesheet" href="…">` 插入 `<head>` |
+| 脚本 URL（可多个） | `<script src="…" defer></script>` 插入 `<body>` 末尾 |
+| 自定义 CSS 代码 | `<style data-ppt-custom="css">…</style>` 插入 `<head>`（立即生效） |
+| 自定义 JS 代码 | `<script data-ppt-custom="js">…</script>` 插入 `<body>` 末尾（预览 / 放映时运行） |
+| HTML 片段 | 原样插入 `<body>` 末尾（放置第三方组件挂载点等） |
+
+例如 AOS / anime.js / GSAP / particles.js / three.js / 各种 CSS 动效库，都可以用「脚本 URL + 自定义 CSS / JS」或直接把库代码贴进文本框的方式接入。
+
+### 兼容性说明（写进保存流程，不靠运行时「打补丁」）
+
+- 编辑器写回 HTML 时会**原样保留**：`<script src="…">`（本地 / CDN）、`type="module"`、`<script type="importmap">`、`<link rel="stylesheet">`、`<style>` 里的 `@property` / `@supports` / `@keyframes`、`data-*` 属性（`data-tilt*`、`data-liquid-glass`、`data-aos` 等）、自定义元素、`<svg>` / `<canvas>` / `<video>`；只移除编辑器自己注入的 `data-ppt-editor-*` 属性和临时样式。
+- 编辑视图仍然**暂停脚本与动画**（只显示静态布局，方便改字）；`data-tilt` / `data-liquid-glass` 等运行效果会在「预览当前页」或放映时出现。
+- 离线提示：Vanilla-Tilt 是内联进页面的，不需要网络；Liquid Glass 样式是内联 CSS；自定义的 URL 资源需要放映环境能访问（离线时请把库下载到 HTML 同目录，再填相对路径）。
+- 特效是直接写进**当前页** HTML 的（保存后保留，放映时不再依赖编辑器）；每次应用 / 移除 / 注入都可以 `Ctrl+Z` 撤销。
+
+---
+
+## 快捷键
+
+| 操作 | 快捷键 |
+|---|---|
+| 保存 | `Ctrl + S` |
+| 撤销 / 重做 | `Ctrl + Z` / `Ctrl + Y`（或 `Ctrl + Shift + Z`） |
+| 从第一页放映 | `F5` |
+| 从当前页放映 | `Shift + F5` |
+| 上一页 / 下一页 | `PageUp` / `PageDown` |
+| 选中对象 | 画布上单击 |
+| 进入文字编辑 | 再次单击同一元素，或双击；选中状态下按 `Enter` |
+| 结束编辑 / 取消选中 | `Esc` |
+| 删除选中对象 | `Delete` / `Backspace`（非编辑状态） |
+| 微调选中对象位置 | 方向键；`Shift` = 10px |
+| 复制当前页 | `Ctrl + D` |
+| 加大 / 减小字号 | `Ctrl` + `+` / `Ctrl` + `−` |
+| 加粗 / 斜体 / 下划线 | `Ctrl + B` / `Ctrl + I` / `Ctrl + U`（对选中对象整块生效） |
+| 缩放画布 | `Ctrl` + 鼠标滚轮（或底部滑杆 / 视图选项卡） |
+
+> 带 `Ctrl` 的快捷键在按钮 / 链接获得焦点时仍然有效；当输入框正在编辑时只保留 `Ctrl + S`。
+
+---
+
+## 编辑与放映为什么可以兼得
+
+HTML PPT 的页内常常有脚本（倒计时、白板画板、翻牌、视频层……）。本编辑器的做法：
+
+1. **编辑时暂停脚本**：把 `<script>` 替换成注释占位再放进编辑 iframe，同时注入 `animation:none; transition:none` 与编辑器专用样式。这样倒计时不会自动跑、按钮不会被误触，画面保持稳定，可以安心编辑。
+2. **保存时原样还原**：把 iframe 的 DOM 克隆后：
+   - 移除编辑器注入的 `<base>` / 共享样式 / 编辑样式；
+   - 移除 `contenteditable`、`spellcheck`、所有 `data-ppt-editor*` 属性；
+   - 按占位编号把原始 `<script>…</script>` 一字不差地放回原位置（包括脚本里的 `<\/script>` 字符）。
+3. **单文件离线版**：编辑时把 `window.SHARED_CSS` 注入到每页；保存时剥离注入内容，再用与参考构建脚本相同的方式重写 `window.EMBEDDED_SLIDES = [...]`（对 `</` 做 `<\/` 转义，避免 `<script>` 被提前闭合）和 `window.DECK_MANIFEST = [...]`。
+4. **多文件工程**：写回 `slides/xx.html`；把 `window.DECK_MANIFEST` 数组替换为更新后的清单（标签、顺序、新文件名）。新增页面的文件名由服务器分配；被删除 / 被替换的旧文件先备份再移出 `slides/`。
+5. **放映**使用参考演示原有的外壳与全部交互逻辑；点「放映」前会自动保存（若有未保存修改），所以不需要额外导出页面。
+
+> 保存后的 HTML 是浏览器 `outerHTML` 序列化结果（自闭合标签、属性引号风格可能与原文细微不同），但 DOM 语义与渲染等价，`<style>`、`<script>`、类名、内联样式都保留。
+
+---
+
+## 数据安全与备份
+
+- **只监听本机** `127.0.0.1`；所有 POST（保存、切换目录、恢复备份）都需要页面启动时下发的随机 `X-Editor-Token`。
+- **路径限制**：`/raw/`、`/api/save` 等接口按解析后的真实路径校验，必须落在当前扫描目录 / `slides` 目录内，拒绝 `..` 逃逸。
+- **每次保存前自动备份**被覆盖的文件到：
+  `<扫描目录>/.ppt-editor-backups/<YYYYMMDD-HHMMSS>/…`（保留相对目录结构，最近 24 份）。
+- **原子写**：同目录临时文件 + `os.replace`，避免写一半的 HTML。
+- **历史备份弹窗**：标题栏时钟图标 →「恢复此版本」；恢复前再把当前状态备份一份，所以恢复也可以反悔。
+- 有未保存修改时，返回主页、切换目录、关闭/刷新页面都会二次确认；标题栏和浏览器标签会提示未保存（`●`）。
+- 备份目录以 `.` 开头，不会被扫描器当成演示。
+
+---
+
+## 项目结构
+
+```
+html_ppt_editor.py            入口（命令行）
+ppt_editor/
+  __init__.py                 版本号
+  decks.py                    文档发现 / 解析 / 保存 / 备份 / 恢复（纯逻辑，无 HTTP 依赖）
+  server.py                   本地 HTTP 服务 + JSON API + Range 静态文件 + 目录选择
+web/
+  index.html                  编辑器的 HTML 骨架（SVG 图标、功能区、面板、模态框）
+  app.css                     WPS 风格界面样式
+  app.js                      编辑器全部前端逻辑（原生 JS，无构建步骤）
+  vendor/vanilla-tilt.min.js  内置 Vanilla-Tilt 1.8.1（MIT），供「特效」内联注入
+tests/
+  test_ppt_editor.py          34 个 unittest 测试（解析 / 发现 / 保存 / 备份 / HTTP API / 启动路径 / 参考结构）
+  cdp.mjs                     Chrome DevTools Protocol 极简客户端（Node 24 内置 WebSocket）
+  sandbox.mjs                 从参考目录复制 E2E 沙盒（tests/_e2e_root，自动生成，不随仓库提交）
+  e2e_smoke.mjs               冒烟：主页 → 打开 deck-3k → 截图
+  e2e_interact.mjs            47 项交互断言：选中 / 编辑 / 撤销 / 保存 / 拖动 / 新增页 / 预览 / 单文件版…
+  e2e_design_demo.mjs         设计稿宽松 manifest 的编辑 + 保存
+  e2e_backup.mjs              保存备份 → 历史弹窗 → 恢复
+  e2e_effects.mjs             主页路径输入（目录 / .html）→ 特效：Vanilla-Tilt / Liquid Glass / 自定义注入
+启动HTML演示编辑器.bat         Windows 双击启动（启动提示输入路径）
+```
+
+**Python 依赖**：无（标准库）。**前端依赖**：无（无 npm、无 CDN、无框架）。
+
+### HTTP API 速览
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/bootstrap` | token、扫描目录、文稿摘要列表、`initialDeck`（启动时直接指定的演示） |
+| GET | `/api/deck?id=…` | 读取整份文稿（含每页 HTML、共享 CSS、`baseUrl`/`shellUrl`） |
+| POST | `/api/save` | 保存 `{id, slides:[{label, html, file}]}` |
+| GET | `/api/slide-preview?id=…&index=…` | 单页独立预览文档（供卡片缩略图等） |
+| GET | `/api/listdirs?path=…` | 目录选择器 |
+| POST | `/api/root` | 切换扫描目录（也支持传 `.html` 文件路径：定位到其所在目录并设置 `initialDeck`） |
+| GET | `/api/backups?id=…` | 历史备份列表 |
+| POST | `/api/backup/restore` | 恢复某个备份 |
+| GET | `/raw/<path>` | 读取扫描目录内文件（支持 Range，用于视频） |
+
+---
+
+## 测试
+
+### 单元 / 集成测试（34 个）
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+覆盖：JS 字面量 / manifest 解析（JSON 与宽松写法）、画布尺寸与标题提取、发现与排除规则、多文件工程加载与保存回环（重排 / 新页 / 删除 / 备份）、单文件离线版保存回环（`EMBEDDED_SLIDES`/`SHARED_CSS`/`</script>` 转义）、页类型保存、路径穿越拒绝、备份清理与恢复、HTTP API（token 校验、根切换、预览、Range、恢复、`initialDeck`、内置 Vanilla-Tilt 脚本可读）、启动路径解析 / 提示重试 / .html 文件定位、以及参考目录 `C:\Users\Lenovo\Desktop\1` 的只读结构检查（目录不存在时自动跳过）。
+
+### 浏览器端到端测试（Edge + CDP，无第三方依赖）
+
+E2E 会在 `tests/_e2e_root/` 建一份从参考目录复制的**沙盒副本**（约 8.7 MB），所有写操作只发生在沙盒里；脚本每次运行会先重建沙盒。
+
+```powershell
+# 终端 1：启动端到端测试服务（8765 端口）
+python html_ppt_editor.py tests/_e2e_root --no-browser --port 8765
+
+# 终端 2：需要 Node 24（内置 WebSocket / fetch）与 Microsoft Edge
+node tests/e2e_interact.mjs       # 47/47 通过：选中→编辑→撤销→保存→字号→拖动→新增页→预览→单文件版
+node tests/e2e_design_demo.mjs    # 宽松 manifest 设计稿编辑保存
+node tests/e2e_backup.mjs         # 保存备份 → 历史恢复 → 自动备份
+node tests/e2e_effects.mjs        # 13/13：网页输入目录 / .html 路径 → 特效选项卡 → Tilt / Glass / 自定义注入
+node tests/e2e_smoke.mjs          # 截图（docs/screenshots）
+```
+
+也可以在另一个目录运行（用 `EDITOR_URL` 指向服务）：`EDITOR_URL=http://127.0.0.1:8765/ node tests/e2e_interact.mjs`。
+
+**本次开发实际结果**：`Ran 34 tests … OK`；`e2e_interact` 47/47、`e2e_design_demo` 全部通过、`e2e_backup` 6/6、`e2e_effects` 13/13；启动提示已用真实管道输入验证（输入 `.html` 文件路径 → `initialDeck` 正确）。
+
+---
+
+## 已知限制
+
+- 编辑视图**不执行脚本**，因此依赖脚本生成的内容不参与编辑；倒计时 / 画板 / 翻牌 / 视频等请在「预览当前页」或「放映」中使用。
+- 文字编辑是元素级 `contenteditable`：字体 / 字号 / 颜色等作用于**选中的整块元素**，不支持对一段文字里的几个字单独加粗（可用源码或原工具做）。
+- 这是 HTML 元素的 WPS 风格编辑器，不是通用网页设计器：它修改选中元素的内联样式 / 文本 / 属性，不能重排原有 Grid/Flex 布局；复杂 `transform` 动画请使用参考演示原有的放映外壳。
+- 单文件离线版与多文件工程是两份独立文件：编辑 `deck-3k` 不会自动同步到 `…_3K离线版.html`。要改离线版，直接在主页打开它；或改完后用参考的 `scripts/build_offline_3k.py` 重新构建。
+- 不支持从空白新建一个多文件工程（可以复制参考工程目录后编辑）；普通单页 HTML 不能增删页。
+- 保存后的 HTML 为浏览器 `outerHTML` 序列化结果（空白、自闭合标签、属性引号风格可能变化），渲染语义不变。
+- 备份保留最近 24 份；更早的会被自动清理。
+- 同时打开多个编辑器标签页编辑同一文件时，最后一次保存生效（没有文件级锁）。建议一次只开一个。
+- 4K 单文件离线版首次加载 / 保存较慢（每页约 0.8 MB HTML），属于浏览器解析体积带来的正常耗时。
+- 「特效」中的 **Liquid Glass 是纯 CSS 兼容层**（`backdrop-filter` 等），不是 `bilalgursen/liquid-glass` 原版的 React WebGL 折射组件；原版需要 React 19 + Tailwind v4 + shadcn 环境。Vanilla-Tilt 是内联的官方 1.8.1 脚本。
+- 特效在**编辑视图**里只显示静态样式（脚本暂停）；`data-tilt` 的 3D 倾斜 / 自定义 JS 要在「预览当前页」或放映里看效果。
+- 带 3D `transform` / 旋转的元素：编辑画布按静态（未运行脚本时）布局显示，选择框 / 拖动 / 缩放按此时包围盒计算；运行脚本后由库自己接管 transform。
+- 自定义注入的外部 URL 需要放映环境能联网；离线请把库放到 HTML 同目录并使用相对路径，或把代码贴进自定义 CSS / JS 文本框。
