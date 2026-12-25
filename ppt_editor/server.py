@@ -11,6 +11,7 @@ import re
 import secrets
 import sys
 import threading
+import time
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +19,7 @@ from pathlib import Path, PurePosixPath
 
 from . import __version__
 from . import decks as decklib
+from . import updater as updaterlib
 
 APP_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = APP_DIR / "web"
@@ -69,6 +71,15 @@ class AppState:
         self.lock = threading.RLock()
         # 启动时通过磁盘路径直接指定某份 HTML 时，网页会跳过选择页自动打开它
         self.initial_deck: str | None = None
+        # 最近一次在网页中打开的文稿 ID（自动更新重启后用于恢复当前演示）
+        self.last_deck: str | None = None
+        # 浏览器端上报的“有未保存修改”状态（自动更新重启前用来避免丢失编辑）
+        self.client_dirty = False
+        self.client_heartbeat = 0.0
+        self.update_status: dict = {
+            "current": __version__, "state": "idle", "latest": None,
+            "message": "等待检查更新", "interval": updaterlib.CHECK_INTERVAL,
+        }
 
     def set_root(self, path: str) -> Path:
         p = Path(path).expanduser()
@@ -80,6 +91,8 @@ class AppState:
         with self.lock:
             self.root = p
             self.initial_deck = None
+            self.last_deck = None
+            self.client_dirty = False
         return p
 
 
@@ -292,7 +305,24 @@ class Handler(BaseHTTPRequestHandler):
                 root = state.root
                 deck = decklib.load_deck(root, deck_id)
                 deck.update(_deck_urls(deck_id, deck["kind"]))
+                state.last_deck = deck_id
             return self._send_json({"deck": deck})
+        if path == "/api/update":
+            # 自动更新状态（界面 / 调试用）：idle / checking / downloading / ready / restarting / error
+            payload = dict(state.update_status)
+            payload["clientDirty"] = bool(state.client_dirty)
+            payload["clientHeartbeatAge"] = (
+                round(time.time() - state.client_heartbeat, 1) if state.client_heartbeat else None
+            )
+            return self._send_json(payload)
+        if path == "/api/activity":
+            # 只读查询（POST 在下面）：用于诊断 / 测试
+            return self._send_json({
+                "dirty": bool(state.client_dirty),
+                "heartbeatAge": (
+                    round(time.time() - state.client_heartbeat, 1) if state.client_heartbeat else None
+                ),
+            })
         if path == "/api/listdirs":
             return self._send_json(_list_dirs((query.get("path") or [""])[0]))
         if path == "/api/backups":
@@ -365,6 +395,13 @@ class Handler(BaseHTTPRequestHandler):
             with state.lock:
                 result = decklib.restore_backup(state.root, deck_id, name)
             return self._send_json(result)
+
+        if path == "/api/activity":
+            # 网页端上报未保存状态 / 心跳，自动更新重启前会等未保存内容保存完
+            with state.lock:
+                state.client_dirty = bool(data.get("dirty"))
+                state.client_heartbeat = time.time()
+            return self._send_json({"ok": True})
 
         self._send_error_json(404, "接口不存在")
 
@@ -491,6 +528,8 @@ def serve(root: Path | str, port: int = 0, open_browser: bool = True,
         print(f"  直接打开：{shown}")
     print(f"  打开地址：{url}")
     print("  停止服务：Ctrl + C")
+    if updaterlib.updater_enabled():
+        print("  自动更新：每 3 分钟检查 GitHub Releases，有新版本会自动下载并重启")
     # 顺手把发现的演示列出来（只读，最多 10 条）
     kind_label = {"multi": "多文件工程", "single": "单文件离线版", "page": "单页 HTML"}
     try:
@@ -508,10 +547,28 @@ def serve(root: Path | str, port: int = 0, open_browser: bool = True,
     sys.stdout.flush()
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+
+    # 自动更新：仅打包后的 Windows exe 启用（源码运行不自动替换自身）
+    update_service = None
+    if updaterlib.updater_enabled():
+        try:
+            actual_port = server.server_address[1]
+            update_service = updaterlib.UpdateService(
+                state,
+                lambda: updaterlib.build_restart_args(state, actual_port, open_browser),
+                __version__,
+                on_shutdown=server.shutdown,
+            )
+            update_service.start()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[更新] 初始化自动更新失败：{exc}")
+
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         print("\n正在关闭编辑器服务…")
     finally:
+        if update_service is not None:
+            update_service.stop()
         server.shutdown()
         server.server_close()

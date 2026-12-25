@@ -11,10 +11,12 @@ import json
 import sys
 import tempfile
 import threading
+import types
 import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +26,7 @@ if str(ROOT) not in sys.path:
 import html_ppt_editor as ENTRY  # noqa: E402
 from ppt_editor import decks as D  # noqa: E402
 from ppt_editor import server as SRV  # noqa: E402
+from ppt_editor import updater as U  # noqa: E402
 
 REFERENCE_ROOT = Path(r"C:\Users\Lenovo\Desktop\1")
 
@@ -419,6 +422,33 @@ class ServerTests(TempFixture):
             self._post("/api/backup/restore", {"id": "deck-a", "name": "../evil"}, token)
         self.assertEqual(ctx.exception.code, 400)
 
+    def test_activity_and_update_endpoints(self):
+        status, body, _ = self._get("/api/bootstrap")
+        token = json.loads(body)["token"]
+        self._get("/api/deck?id=deck-a")
+        self.assertEqual(self.server.state.last_deck, "deck-a")
+
+        status, res = self._post("/api/activity", {"dirty": True}, token)
+        self.assertTrue(self.server.state.client_dirty)
+        self.assertGreater(self.server.state.client_heartbeat, 0)
+        self._post("/api/activity", {"dirty": False}, token)
+        self.assertFalse(self.server.state.client_dirty)
+
+        status, body, _ = self._get("/api/update")
+        data = json.loads(body)
+        self.assertEqual(data["current"], ENTRY.__version__)
+        self.assertIn("state", data)
+
+        # 重启参数：继承当前根目录 / 实际端口 / 最近打开的文稿（自动更新重启用）
+        args = U.build_restart_args(self.server.state, 8765, False)
+        self.assertEqual(args[0], str(self.root.resolve()))
+        self.assertIn("--port", args)
+        self.assertIn("8765", args)
+        self.assertIn("--no-browser", args)
+        self.assertEqual(args[args.index("--open-deck") + 1], "deck-a")
+        args2 = U.build_restart_args(self.server.state, 8765, True)
+        self.assertNotIn("--no-browser", args2)
+
     def test_root_switch_and_listdirs(self):
         status, body, _ = self._get("/api/listdirs?path=" + urllib.parse.quote(str(self.root)))
         data = json.loads(body)
@@ -573,6 +603,128 @@ class ServerInitialDeckTests(TempFixture):
         data = self._post("/api/root", {"path": str(self.root)}, token)
         self.assertEqual(data["root"], str(self.root.resolve()))
         self.assertIsNone(data.get("initialDeck"))
+
+
+# ---------------------------------------------------------------------------
+# 自动更新（版本排序 / 资产选择 / 本地 HTTP 模拟下载校验）
+# ---------------------------------------------------------------------------
+
+
+def _serve_routes(routes: dict[str, bytes]):
+    """给测试用的极简 HTTP 文件服务，返回 (server, base_url)。"""
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            path = urllib.parse.urlsplit(self.path).path
+            data = routes.get(path)
+            if data is None:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):  # noqa: D401
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    t.start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+class UpdaterTests(unittest.TestCase):
+    def test_suffix_order_test_lt_plain_lt_beta(self):
+        self.assertTrue(U.is_newer("0.1.0", "0.1.0.test"))
+        self.assertTrue(U.is_newer("0.1.0.beta", "0.1.0"))
+        self.assertTrue(U.is_newer("0.1.0.beta", "0.1.0.test"))
+        self.assertFalse(U.is_newer("0.1.0.test", "0.1.0"))
+        self.assertFalse(U.is_newer("0.1.0", "0.1.0.beta"))
+        self.assertFalse(U.is_newer("0.1.0", "0.1.0"))
+        self.assertFalse(U.is_newer("not-a-version", "0.1.0"))
+
+    def test_numeric_core_always_wins(self):
+        self.assertTrue(U.is_newer("0.2.0.test", "0.1.0.beta"))
+        self.assertTrue(U.is_newer("0.1.1.test", "0.1.0.beta"))
+        self.assertTrue(U.is_newer("1.0.0", "0.99.99.beta"))
+        self.assertFalse(U.is_newer("0.1.0.beta", "0.1.1.test"))
+        self.assertTrue(U.is_newer("v0.1.0", "0.0.9"))
+
+    def test_select_asset_and_checksum(self):
+        release = {"assets": [
+            {"name": "notes.txt", "size": 1},
+            {"name": "html-pptx.exe", "size": 10},
+            {"name": "HTML-PPTX.exe.sha256", "size": 80},
+        ]}
+        self.assertEqual(U.select_asset(release)["size"], 10)
+        self.assertEqual(U.find_checksum_asset(release)["name"], "HTML-PPTX.exe.sha256")
+        self.assertEqual(U.parse_checksum("abc " + "a" * 64 + "\n"), "a" * 64)
+        self.assertIsNone(U.parse_checksum("no checksum here"))
+
+    def test_fetch_release_picks_newest_by_custom_order(self):
+        items = [
+            {"tag_name": "0.1.0.test", "draft": False, "prerelease": True, "assets": []},
+            {"tag_name": "0.1.0", "draft": False, "prerelease": False, "assets": []},
+            {"tag_name": "0.1.0.beta", "draft": False, "prerelease": True, "assets": []},
+            {"tag_name": "0.2.0.test", "draft": True, "prerelease": True, "assets": []},
+            {"tag_name": "junk", "draft": False, "assets": []},
+        ]
+        routes = {"/releases": json.dumps(items).encode("utf-8")}
+        srv, base = _serve_routes(routes)
+        try:
+            state = types.SimpleNamespace(
+                root=Path("."), last_deck=None, client_dirty=False, client_heartbeat=0.0)
+            svc = U.UpdateService(state, lambda: [], "0.1.0.test", lambda: None,
+                                  env={"PPT_EDITOR_UPDATE_URL": base + "/releases"})
+            rel = svc._fetch_release()
+            self.assertEqual(rel["tag_name"], "0.1.0.beta")  # beta > 无后缀 > test；草稿 0.2.0.test 忽略
+            # 相对 0.1.0.test，最大的是 beta
+            self.assertTrue(U.is_newer(rel["tag_name"], "0.1.0.test"))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_download_and_checksum_local_http(self):
+        fake_exe = b"MZ" + b"fake-binary" * 200
+        digest = __import__("hashlib").sha256(fake_exe).hexdigest()
+        routes = {
+            "/exe": fake_exe,
+            "/sum": (digest + "  HTML-PPTX.exe\n").encode("utf-8"),
+        }
+        srv, base = _serve_routes(routes)
+        dest = None
+        try:
+            release = {"assets": [
+                {"name": "HTML-PPTX.exe", "size": len(fake_exe),
+                 "browser_download_url": base + "/exe"},
+                {"name": "HTML-PPTX.exe.sha256", "size": 0,
+                 "browser_download_url": base + "/sum"},
+            ]}
+            state = types.SimpleNamespace(
+                root=Path("."), last_deck=None, client_dirty=False, client_heartbeat=0.0)
+            svc = U.UpdateService(state, lambda: [], "0.0.1", lambda: None,
+                                  env={"PPT_EDITOR_UPDATE_URL": base + "/releases"})
+            dest = svc._download_release(release, U.select_asset(release), "9.9.9")
+            self.assertTrue(dest.is_file())
+            self.assertEqual(dest.read_bytes(), fake_exe)
+
+            # 校验和不匹配时必须失败并清理 .part
+            routes["/sum"] = (("0" * 64) + "  HTML-PPTX.exe\n").encode("utf-8")
+            with self.assertRaises(Exception):
+                svc._download_release(release, U.select_asset(release), "9.9.9")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            if dest is not None:
+                Path(dest).unlink(missing_ok=True)
+                Path(str(dest) + ".part").unlink(missing_ok=True)
+
+    def test_updater_disabled_when_not_frozen(self):
+        # 源码 / 测试运行时绝不自动替换（只有 PyInstaller 冻结的 Windows exe 才启用）
+        self.assertFalse(U.updater_enabled())
 
 
 # ---------------------------------------------------------------------------

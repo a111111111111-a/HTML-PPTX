@@ -376,6 +376,7 @@
 
   function closeDeckToPicker() {
     if (S.dirty && !confirm('当前演示有未保存的修改，返回列表后将丢失。仍要离开吗？')) return;
+    if (S.deck) { S.dirty = false; reportActivity(true); }
     S.deck = null;
     S.dirty = false;
     S.selected = null;
@@ -1241,6 +1242,25 @@
     updateSaveState();
   }
 
+  // 向本地服务上报“是否有未保存修改”与心跳：自动更新重启前会等保存完成，避免丢掉编辑。
+  let _activityLastAt = 0;
+  let _activityLastDirty = null;
+  function reportActivity(force) {
+    if (!S.deck || !S.token) return;
+    const now = Date.now();
+    if (!force && _activityLastDirty === S.dirty && now - _activityLastAt < 15000) return;
+    _activityLastAt = now;
+    _activityLastDirty = S.dirty;
+    try {
+      fetch('/api/activity', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Editor-Token': S.token },
+        body: JSON.stringify({ dirty: !!S.dirty }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch (err) { /* ignore */ }
+  }
+
   function updateSaveState(mode) {
     const box = $('#saveState');
     const txt = $('#saveStateText');
@@ -1256,6 +1276,7 @@
     if (S.deck) {
       document.title = (S.dirty ? '● ' : '') + S.deck.title + ' · HTML 演示编辑器';
     }
+    reportActivity();
   }
 
   async function saveDeck(opts) {
@@ -2494,7 +2515,8 @@
       '• 新建/删除/移动幻灯片会改写 <b>window.DECK_MANIFEST</b>；新增页面的文件在保存时生成。<br>' +
       '• 单文件离线版（EMBEDDED_SLIDES）与多文件工程（slides/*.html）都支持编辑。<br>' +
       '• 「特效」选项卡可一键引入 Vanilla-Tilt（内联脚本，离线可用）/ Liquid Glass 纯 CSS 兼容层，也可以自定义注入任意 CSS·JS；这些效果在预览 / 放映时生效，保存后保留。<br>' +
-      '• 主页顶部的路径输入框可直接输入目录或 .html 文件路径；启动时终端也会先提示输入路径。' +
+      '• 主页顶部的路径输入框可直接输入目录或 .html 文件路径；启动时终端也会先提示输入路径。<br>' +
+      '• 打包版 exe 每 3 分钟检查 GitHub Releases，有新版本会自动下载并重启（继承当前目录 / 端口 / 当前文稿）；有未保存修改时会等你保存后再重启。' +
       '</div></div>'
     );
   }
@@ -2851,6 +2873,8 @@
     const srcSel = $('#fontFamily'), dstSel = $('#iFontFamily');
     if (srcSel && dstSel && !dstSel.options.length) dstSel.innerHTML = srcSel.innerHTML;
     bindChrome();
+    // 心跳：让本地服务知道浏览器还开着，以及当前有没有未保存修改（自动更新重启用）
+    setInterval(() => { if (S.deck) reportActivity(true); }, 20000);
     try {
       await refreshBootstrap();
     } catch (err) {

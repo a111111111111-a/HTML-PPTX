@@ -95,12 +95,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--port", type=int, default=0, help="监听端口（默认 8765，被占用时自动选择空闲端口）")
     parser.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
+    parser.add_argument(
+        "--open-deck",
+        default=None,
+        help="启动后直接打开的文稿 ID（自动更新重启时用于恢复当前演示）",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+
+    # 更新助手模式：下载好的新 exe 以 `--apply-update <plan.json>` 启动，
+    # 等旧进程退出 → 覆盖旧 exe → 带上相同参数/目录重启（不进入正常服务流程）。
+    if raw_argv and raw_argv[0] == "--apply-update":
+        from ppt_editor.updater import run_apply_update
+
+        return run_apply_update(raw_argv)
+
+    args = build_parser().parse_args(raw_argv)
     cwd = Path.cwd()
 
     if args.ask or not args.directory:
@@ -127,6 +141,9 @@ def main(argv: list[str] | None = None) -> int:
     initial_deck = None
     if initial:
         initial_deck = decklib.deck_id_for_file(target, target / initial)
+    if getattr(args, "open_deck", None):
+        # 自动更新重启时恢复之前正在看的文稿
+        initial_deck = args.open_deck
     try:
         serve(target, port=args.port, open_browser=not args.no_browser, initial_deck=initial_deck)
     except OSError as exc:

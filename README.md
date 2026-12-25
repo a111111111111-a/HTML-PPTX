@@ -18,6 +18,7 @@
 - [快捷键](#快捷键)
 - [编辑与放映为什么可以兼得](#编辑与放映为什么可以兼得)
 - [数据安全与备份](#数据安全与备份)
+- [自动更新（Windows exe）](#自动更新windows-exe)
 - [项目结构](#项目结构)
 - [测试](#测试)
 - [已知限制](#已知限制)
@@ -224,6 +225,29 @@ HTML PPT 的页内常常有脚本（倒计时、白板画板、翻牌、视频�
 
 ---
 
+## 自动更新（Windows exe）
+
+打包后的 `HTML-PPTX.exe` 自带自动更新；源码运行 / 非 Windows 不会启用（不会替换自身）。
+
+- 运行中的 exe **每 180 秒（3 分钟）** 检查一次 GitHub Releases 列表；
+- **版本比较规则**：数字核心大者更新（`0.1.0` < `0.1.1` < `0.2.0.test` < `0.2.0`）；数字核心相同时 **`test` < 无后缀 < `beta`**（例如 `0.1.0.test` < `0.1.0` < `0.1.0.beta`）；
+- 发现更高版本 → 下载该 Release 的 `HTML-PPTX.exe`，并用同名 `.sha256` 资产校验；
+- 校验通过后启动“更新助手”：**等旧进程退出 → 用新 exe 覆盖旧 exe → 带上旧的扫描目录、实际端口、最近打开的文稿重新启动**（同 URL、同路径，无需重新输入路径）；
+- **避免丢改动**：网页会向本地服务上报“是否有未保存修改”与心跳。检测到有未保存修改时，先等你保存（或关闭页面）后再自动重启；
+- 更新状态可从 `GET /api/update` 查看：`idle` / `checking` / `downloading` / `ready` / `restarting` / `error`，另含 `clientDirty` / `clientHeartbeatAge`；
+- 更新日志：终端里的 `[更新] ...`；助手日志在 `%TEMP%\html-pptx-updater.log`（以及 `html-pptx-update-helper.log`）。
+
+细节：
+
+- 从 GitHub 的 `releases` 列表中按上面的版本规则选最大的非草稿发布（不依赖 GitHub 的 “latest” 标签，因此标了 prerelease 的 beta 也会被看到）；使用 ETag 条件请求减少 API 配额消耗；
+- 校验不通过 / 下载失败只记录错误，不会替换旧版本；
+- 调试用环境变量：`PPT_EDITOR_UPDATE_URL`（覆盖 Releases 列表 URL）、`PPT_EDITOR_UPDATE_INTERVAL`、`PPT_EDITOR_UPDATE_INITIAL_DELAY`、`PPT_EDITOR_UPDATE_DISABLE=1`；
+- `0.1.0.test` 是旧版（没有自动更新模块），需要手动下载一次 `0.1.0` 或更新版本；从 `0.1.0` 起后续版本可自动更新。
+
+> 验证：用两个真实 exe（旧 `0.1.0` + 假 GitHub 发布的 `0.1.1`）模拟完整流程，成功发现 / 下载 / SHA-256 校验 / 更新助手覆盖 exe / 重启；重启后版本 `0.1.1`，`root`、`--port`、`--open-deck` 均继承，且验证了 `dirty=true` 时暂缓重启、`dirty=false` 后约 11 秒完成重启，重启后不会重复更新循环。
+
+---
+
 ## 项目结构
 
 ```
@@ -232,13 +256,14 @@ ppt_editor/
   __init__.py                 版本号
   decks.py                    文档发现 / 解析 / 保存 / 备份 / 恢复（纯逻辑，无 HTTP 依赖）
   server.py                   本地 HTTP 服务 + JSON API + Range 静态文件 + 目录选择
+  updater.py                  GitHub 自动更新：版本比较 / 下载校验 / 更新助手 / 重启交接
 web/
   index.html                  编辑器的 HTML 骨架（SVG 图标、功能区、面板、模态框）
   app.css                     WPS 风格界面样式
   app.js                      编辑器全部前端逻辑（原生 JS，无构建步骤）
   vendor/vanilla-tilt.min.js  内置 Vanilla-Tilt 1.8.1（MIT），供「特效」内联注入
 tests/
-  test_ppt_editor.py          34 个 unittest 测试（解析 / 发现 / 保存 / 备份 / HTTP API / 启动路径 / 参考结构）
+  test_ppt_editor.py          41 个 unittest 测试（解析 / 发现 / 保存 / 备份 / HTTP API / 启动路径 / 自动更新 / 参考结构）
   cdp.mjs                     Chrome DevTools Protocol 极简客户端（Node 24 内置 WebSocket）
   sandbox.mjs                 从参考目录复制 E2E 沙盒（tests/_e2e_root，自动生成，不随仓库提交）
   e2e_smoke.mjs               冒烟：主页 → 打开 deck-3k → 截图
@@ -246,6 +271,7 @@ tests/
   e2e_design_demo.mjs         设计稿宽松 manifest 的编辑 + 保存
   e2e_backup.mjs              保存备份 → 历史弹窗 → 恢复
   e2e_effects.mjs             主页路径输入（目录 / .html）→ 特效：Vanilla-Tilt / Liquid Glass / 自定义注入
+  e2e_activity.mjs            编辑 → /api/update.clientDirty=true → 保存 → false（自动更新等待保存用）
 启动HTML演示编辑器.bat         Windows 双击启动（启动提示输入路径）
 ```
 
@@ -263,19 +289,21 @@ tests/
 | POST | `/api/root` | 切换扫描目录（也支持传 `.html` 文件路径：定位到其所在目录并设置 `initialDeck`） |
 | GET | `/api/backups?id=…` | 历史备份列表 |
 | POST | `/api/backup/restore` | 恢复某个备份 |
+| GET | `/api/update` | 自动更新状态（state / latest / message / clientDirty / clientHeartbeatAge） |
+| POST | `/api/activity` | 网页上报 `{dirty}` 与心跳（自动更新重启前等待保存用） |
 | GET | `/raw/<path>` | 读取扫描目录内文件（支持 Range，用于视频） |
 
 ---
 
 ## 测试
 
-### 单元 / 集成测试（34 个）
+### 单元 / 集成测试（41 个）
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-覆盖：JS 字面量 / manifest 解析（JSON 与宽松写法）、画布尺寸与标题提取、发现与排除规则、多文件工程加载与保存回环（重排 / 新页 / 删除 / 备份）、单文件离线版保存回环（`EMBEDDED_SLIDES`/`SHARED_CSS`/`</script>` 转义）、页类型保存、路径穿越拒绝、备份清理与恢复、HTTP API（token 校验、根切换、预览、Range、恢复、`initialDeck`、内置 Vanilla-Tilt 脚本可读）、启动路径解析 / 提示重试 / .html 文件定位、以及参考目录 `C:\Users\Lenovo\Desktop\1` 的只读结构检查（目录不存在时自动跳过）。
+覆盖：JS 字面量 / manifest 解析（JSON 与宽松写法）、画布尺寸与标题提取、发现与排除规则、多文件工程加载与保存回环（重排 / 新页 / 删除 / 备份）、单文件离线版保存回环（`EMBEDDED_SLIDES`/`SHARED_CSS`/`</script>` 转义）、页类型保存、路径穿越拒绝、备份清理与恢复、HTTP API（token 校验、根切换、预览、Range、恢复、`initialDeck`、内置 Vanilla-Tilt 脚本可读）、启动路径解析 / 提示重试 / .html 文件定位、**自动更新**（版本顺序 `test < 无后缀 < beta`、数字大者更新、资产选择、本地 HTTP 模拟下载与 SHA-256 校验、`/api/activity` 心跳与 `build_restart_args` 继承参数）、以及参考目录 `C:\Users\Lenovo\Desktop\1` 的只读结构检查（目录不存在时自动跳过）。
 
 ### 浏览器端到端测试（Edge + CDP，无第三方依赖）
 
@@ -290,12 +318,13 @@ node tests/e2e_interact.mjs       # 47/47 通过：选中→编辑→撤销→�
 node tests/e2e_design_demo.mjs    # 宽松 manifest 设计稿编辑保存
 node tests/e2e_backup.mjs         # 保存备份 → 历史恢复 → 自动备份
 node tests/e2e_effects.mjs        # 13/13：网页输入目录 / .html 路径 → 特效选项卡 → Tilt / Glass / 自定义注入
+node tests/e2e_activity.mjs       # 编辑后 clientDirty=true → 保存后 false（自动更新重启前的等待依据）
 node tests/e2e_smoke.mjs          # 截图（docs/screenshots）
 ```
 
 也可以在另一个目录运行（用 `EDITOR_URL` 指向服务）：`EDITOR_URL=http://127.0.0.1:8765/ node tests/e2e_interact.mjs`。
 
-**本次开发实际结果**：`Ran 34 tests … OK`；`e2e_interact` 47/47、`e2e_design_demo` 全部通过、`e2e_backup` 6/6、`e2e_effects` 13/13；启动提示已用真实管道输入验证（输入 `.html` 文件路径 → `initialDeck` 正确）。
+**本次开发实际结果**：`Ran 41 tests … OK`；`e2e_interact` 47/47、`e2e_design_demo` 全部通过、`e2e_backup` 6/6、`e2e_effects` 13/13；启动提示已用真实管道输入验证（输入 `.html` 文件路径 → `initialDeck` 正确）；自动更新用「旧 0.1.0 + 假 GitHub 0.1.1」真实 exe 模拟验证通过（含未保存暂缓 / 保存后重启 / 继承路径 / 覆盖后 SHA-256 一致）。
 
 ---
 
