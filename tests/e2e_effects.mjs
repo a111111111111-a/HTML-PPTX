@@ -1,4 +1,4 @@
-// 端到端：主页路径输入（目录 / .html）→ 特效选项卡 → Vanilla-Tilt → Liquid Glass → 自定义注入
+// 端到端：主页不再有目录选择 → 直接打开子目录设计稿 → 特效选项卡 → Vanilla-Tilt → Liquid Glass → 自定义注入
 import { Edge, sleep } from './cdp.mjs';
 import { ensureSandbox, ensureLogin, SANDBOX } from './sandbox.mjs';
 import fs from 'node:fs';
@@ -31,18 +31,16 @@ try {
   await edge.goto(BASE);
   await ensureLogin(edge, BASE);
   await edge.waitFor('document.querySelectorAll(".deck-card").length > 0');
-  const p0 = await edge.eval('({v: document.querySelector("#rootPathInput").value, n: document.querySelectorAll(".deck-card").length})');
-  check('主页出现可编辑的路径输入框并回显当前目录', p0.n === 5 && p0.v.endsWith('_e2e_root'), p0);
+  const p0 = await edge.eval(`({
+    n: document.querySelectorAll('.deck-card').length,
+    root: document.querySelector('#rootDisplay').textContent,
+    noDirUi: !document.querySelector('#rootPathInput') && !document.querySelector('#btnPickRoot') && !document.querySelector('#btnApplyRoot') && !document.querySelector('#btnAdminUsers'),
+    ids: Array.from(document.querySelectorAll('.deck-card')).map(e => e.dataset.id)
+  })`);
+  check('主页无目录选择，只读显示服务端设置的目录（5 份）', p0.n === 5 && p0.noDirUi && p0.root === SAND, p0);
 
-  // 1) 在网页里输入目录路径
-  await edge.eval(`(() => { const i = document.querySelector('#rootPathInput'); i.value = ${JSON.stringify(path.join(SAND, 'design-demos'))}; document.querySelector('#btnApplyRoot').click(); })()`);
-  await edge.waitFor('document.querySelectorAll(".deck-card").length === 3', 10000);
-  const p1 = await edge.eval('({v: document.querySelector("#rootPathInput").value, n: document.querySelectorAll(".deck-card").length})');
-  check('输入目录路径后重新扫描（3 份设计稿）', p1.n === 3 && p1.v.indexOf('design-demos') >= 0, p1);
-
-  // 2) 输入某个 .html 文件路径 → 直接打开所在目录并进入该演示
-  const htmlFile = path.join(SAND, 'design-demos', 'dir-1', 'index.html');
-  await edge.eval(`(() => { const i = document.querySelector('#rootPathInput'); i.value = ${JSON.stringify(htmlFile)}; document.querySelector('#btnApplyRoot').click(); })()`);
+  // 1) 直接打开子目录里的设计稿（演示发现会递归子目录，不需要切目录）
+  await edge.eval('document.querySelector(".deck-card[data-id=\\"design-demos/dir-1\\"]").click()');
   await waitEditor();
   await edge.waitFor('document.querySelector("#slideFrame").contentDocument.querySelector("h1").textContent.trim().length > 0', 15000);
   const p2 = await edge.eval(`({
@@ -51,12 +49,11 @@ try {
     h1: document.querySelector('#slideFrame').contentDocument.querySelector('h1').textContent.trim(),
     thumbs: document.querySelectorAll('.thumb-item').length
   })`);
-  check('输入 .html 文件后直接进入这份演示', p2.root === '.' && p2.thumbs === 2 && p2.name.indexOf('方向一') >= 0, p2);
+  check('直接打开子目录设计稿（2 页）', p2.root === 'design-demos/dir-1' && p2.thumbs === 2 && p2.name.indexOf('方向一') >= 0, p2);
 
-  // 3) 返回主页 → 输入沙盒根目录 → 打开 deck-3k
+  // 2) 返回主页 → 打开 deck-3k 测试特效
   await edge.eval('document.querySelector("#btnBack").click()');
   await edge.waitFor('!document.querySelector("#pickerView").classList.contains("hidden")', 10000);
-  await edge.eval(`(() => { const i = document.querySelector('#rootPathInput'); i.value = ${JSON.stringify(SAND)}; document.querySelector('#btnApplyRoot').click(); })()`);
   await edge.waitFor('document.querySelectorAll(".deck-card").length === 5', 10000);
   await edge.eval('document.querySelector(".deck-card[data-id=\\"deck-3k\\"]").click()');
   await waitEditor();

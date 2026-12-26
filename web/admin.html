@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>服务端管理台 · HTML 演示编辑器</title>
+<style>
+  :root { --accent:#e8452c; --ink:#1e2126; --muted:#7d8087; --line:#eae5de; --bg:#f5f3ef; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font: 14px/1.55 "Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif; }
+  a { color: var(--accent); }
+  .top { background:#1e2126; color:#f3efe9; display:flex; align-items:center; justify-content:space-between; padding:10px 22px; gap:16px; }
+  .brand { display:flex; align-items:center; gap:10px; font-weight:800; font-size:14px; letter-spacing:.01em; }
+  .brand .dot { width:24px; height:24px; border-radius:7px; background:var(--accent); display:inline-flex; align-items:center; justify-content:center; color:#fff; font-size:12px; }
+  .brand .tag { font-size:10px; font-weight:700; border:1px solid rgba(255,255,255,.25); border-radius:999px; padding:2px 8px; color:#ffcf9d; }
+  .top-right { display:flex; align-items:center; gap:10px; font-size:12px; }
+  .top-right .who { color:#d6d2cb; }
+  .top-right .role { font-size:10px; background:rgba(255,255,255,.1); border-radius:999px; padding:1px 7px; margin-left:4px; }
+  .link { color:#f0c39d; text-decoration:none; }
+  .link:hover { text-decoration:underline; }
+  .wrap { max-width:1180px; margin:0 auto; padding:22px 22px 60px; }
+  .grid { display:grid; grid-template-columns: 1.25fr 1fr; gap:18px; align-items:start; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:16px 18px; box-shadow:0 8px 26px rgba(50,40,30,.05); }
+  .card-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+  .card-head h2 { font-size:15px; margin:0; }
+  .hint { font-size:11px; color:var(--muted); }
+  .sub { font-size:12.5px; color:var(--muted); line-height:1.7; }
+  .btn { border:1px solid transparent; border-radius:8px; padding:6px 13px; font:inherit; font-size:12px; cursor:pointer; font-weight:700; white-space:nowrap; }
+  .btn.primary { background:var(--accent); color:#fff; }
+  .btn.primary:hover { background:#d23a22; }
+  .btn.ghost { background:#fff; border-color:#ddd6cc; color:#4c5159; }
+  .btn.ghost:hover { background:#faf8f5; }
+  .btn.sm { padding:4px 9px; font-size:11px; border-radius:6px; }
+  .btn.link { background:transparent; border:0; color:#b3533e; padding:2px 4px; }
+  .btn.link:hover { text-decoration:underline; }
+  .btn[disabled] { opacity:.5; cursor:default; }
+  input, select { height:34px; border:1px solid #d9d2c7; border-radius:7px; padding:0 9px; font:inherit; font-size:12.5px; background:#fff; color:#24272c; }
+  input:focus, select:focus { outline:2px solid rgba(232,69,44,.15); border-color:var(--accent); }
+  .center-card { min-height:calc(100vh - 48px); display:flex; align-items:center; justify-content:center; }
+  .login-card { width:100%; max-width:430px; background:#fff; border:1px solid var(--line); border-radius:16px; padding:26px 28px; box-shadow:0 24px 64px rgba(50,40,30,.13); }
+  .login-card h1 { font-size:21px; margin:8px 0 6px; letter-spacing:-.01em; }
+  .badge { display:inline-block; font-size:10.5px; color:#8a6a55; background:#fff4e7; border:1px solid #f1dfcb; border-radius:999px; padding:2px 9px; }
+  form.stack { display:flex; flex-direction:column; gap:11px; margin-top:14px; }
+  form.stack label { display:flex; flex-direction:column; gap:4px; font-size:11.5px; font-weight:700; color:#555a62; }
+  form.stack .row2 { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+  .err { font-size:11.5px; color:#b3322b; background:#fdf1ef; border:1px solid #f3d1cd; border-radius:6px; padding:7px 10px; line-height:1.5; }
+  .ok { font-size:11.5px; color:#2c6e49; background:#eefaf2; border:1px solid #c8ead7; border-radius:6px; padding:7px 10px; }
+  .list { display:flex; flex-direction:column; gap:7px; margin-bottom:10px; }
+  .row { border:1px solid #efebe5; border-radius:9px; padding:8px 10px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; background:#fdfcfa; }
+  .row.active { border-color:#f1c9a9; background:#fff8f1; }
+  .row .name { font-weight:800; font-size:12.5px; color:#2f3338; }
+  .row .path { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:#5b6068; word-break:break-all; flex:1 1 180px; }
+  .row .meta { font-size:10.5px; color:#9a9ea5; }
+  .row .pills { display:flex; gap:5px; align-items:center; }
+  .pill { font-size:9.5px; font-weight:800; border-radius:4px; padding:1px 6px; background:#f2eee8; color:#8a7869; }
+  .pill.active { background:#ffe7d8; color:#b34a2a; }
+  .pill.roleadmin { background:#e8f0ff; color:#3f5e9c; }
+  .row .acts { margin-left:auto; display:flex; gap:5px; align-items:center; }
+  .add-row { display:flex; gap:7px; flex-wrap:wrap; align-items:center; }
+  .add-row input { flex:1 1 140px; min-width:90px; }
+  .active-dir { background:#f7f5f1; border:1px solid #ece7df; border-radius:9px; padding:9px 11px; margin-bottom:10px; display:flex; flex-direction:column; gap:3px; }
+  .active-dir .label { font-size:10px; color:#9a9ea5; font-weight:700; letter-spacing:.02em; }
+  .active-dir code { font-family:ui-monospace,Consolas,monospace; font-size:12px; word-break:break-all; color:#30343a; }
+  .browser { border:1px solid #e6e0d7; border-radius:10px; margin-top:10px; background:#fbfaf8; overflow:hidden; }
+  .browser-head { display:flex; align-items:center; gap:6px; padding:7px 8px; border-bottom:1px solid #eee9e1; flex-wrap:wrap; }
+  .browser-now { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:#555b62; flex:1 1 160px; word-break:break-all; }
+  .browser-list { max-height:220px; overflow:auto; padding:5px; display:flex; flex-direction:column; gap:2px; }
+  .browser-item { border:0; background:transparent; text-align:left; font:inherit; font-size:12px; padding:5px 8px; border-radius:5px; cursor:pointer; color:#3a3e44; display:flex; gap:7px; align-items:center; }
+  .browser-item:hover { background:#f0ece6; }
+  .browser-empty { font-size:11px; color:#9a9ea5; padding:10px; }
+  .log-card { margin-top:18px; }
+  .audit-list { max-height:320px; overflow:auto; border:1px solid #efebe5; border-radius:9px; }
+  .audit-row { display:flex; gap:8px; padding:5px 9px; font-size:10.5px; line-height:1.6; border-bottom:1px dashed #f0ede8; color:#666b72; align-items:flex-start; }
+  .audit-row:last-child { border-bottom:0; }
+  .audit-row .t { font-family:ui-monospace,Consolas,monospace; color:#a0a4aa; flex:0 0 105px; }
+  .audit-row .u { font-weight:800; color:#a07455; flex:0 0 66px; overflow:hidden; text-overflow:ellipsis; }
+  .audit-row .a { color:#3c4148; flex:0 0 155px; }
+  .audit-row .d { flex:1 1 auto; word-break:break-all; color:#8c9097; }
+  .notice { background:#fff8ef; border:1px solid #f0dfcb; color:#8a6a55; border-radius:9px; padding:10px 12px; font-size:12px; margin-bottom:12px; }
+  .toast-root { position:fixed; right:18px; bottom:18px; z-index:99; display:flex; flex-direction:column; gap:8px; }
+  .toast { background:#262a30; color:#fff; padding:9px 14px; border-radius:8px; font-size:12px; box-shadow:0 8px 26px rgba(0,0,0,.2); }
+  .toast.err { background:#a5352d; }
+  .hidden { display:none !important; }
+  h3.sec { font-size:12px; margin:16px 0 8px; color:#555a62; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="dot">▶</span> HTML 演示编辑器 <span class="tag">服务端管理台 · 仅本机</span></div>
+  <div class="top-right">
+    <span id="who" class="who"></span>
+    <a id="openEditor" class="link hidden" href="/" target="_blank" rel="noopener">打开编辑器 ↗</a>
+    <button id="logoutBtn" class="btn ghost sm hidden">退出登录</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <!-- 登录 / 首次创建管理员 -->
+  <section id="loginView" class="center-card hidden">
+    <div class="login-card">
+      <span class="badge">🔒 仅本机可访问 · 服务端管理台</span>
+      <h1 id="loginTitle">管理员登录</h1>
+      <p class="sub" id="loginSub">在这里管理账号、演示目录和操作日志；编辑器网页本身不再提供目录选择。</p>
+      <form id="loginForm" class="stack" autocomplete="off">
+        <label>管理员用户名<input id="loginUser" type="text" spellcheck="false" autocomplete="username" required></label>
+        <label>密码<input id="loginPass" type="password" autocomplete="current-password" required></label>
+        <div id="loginError" class="err hidden"></div>
+        <button type="submit" class="btn primary" style="height:36px">登录管理台</button>
+      </form>
+      <form id="setupForm" class="stack hidden" autocomplete="off">
+        <p class="sub" style="margin:0">本机还没有账号。先创建一个管理员账号；之后所有账号都在这个管理台里创建（远程端不能创建账号）。</p>
+        <label>管理员用户名<input id="setupUser" type="text" spellcheck="false" maxlength="32" placeholder="例如 admin 或 张三" required></label>
+        <label>显示名称（可选）<input id="setupName" type="text" maxlength="40" placeholder="显示在批注 / 讨论里"></label>
+        <div class="row2">
+          <label>密码（至少 4 位）<input id="setupPass" type="password" autocomplete="new-password" required></label>
+          <label>再输一次密码<input id="setupPass2" type="password" autocomplete="new-password" required></label>
+        </div>
+        <div id="setupError" class="err hidden"></div>
+        <button type="submit" class="btn primary" style="height:36px">创建管理员并进入管理台</button>
+      </form>
+      <p class="sub" id="remoteNote" style="margin:14px 0 0">管理台只能在本机打开；如果这是远程窗口，请让管理员在本机操作。</p>
+    </div>
+  </section>
+
+  <!-- 管理面板 -->
+  <section id="panelView" class="hidden">
+    <div id="notAdmin" class="notice hidden">当前登录账号不是管理员，无法管理用户与目录。请退出后用管理员账号登录，或到编辑器使用。</div>
+    <div id="adminArea">
+      <div class="grid">
+        <!-- 目录管理 -->
+        <section class="card">
+          <div class="card-head"><h2>📁 演示目录</h2><span class="hint">网页端已删掉目录选择，用户只能浏览这里的「当前演示目录」</span></div>
+          <div class="active-dir">
+            <span class="label">当前演示目录（激活中）</span>
+            <code id="activeDir">—</code>
+          </div>
+          <div id="dirList" class="list"></div>
+          <div class="add-row">
+            <input id="dirInput" type="text" spellcheck="false" placeholder="输入目录绝对路径，例如 D:\decks">
+            <button id="btnBrowseDir" class="btn ghost" type="button">浏览…</button>
+            <button id="btnAddDir" class="btn primary" type="button">添加目录</button>
+          </div>
+          <div id="dirError" class="err hidden" style="margin-top:8px"></div>
+          <div id="browser" class="browser hidden">
+            <div class="browser-head">
+              <button id="browserUp" class="btn ghost sm" type="button">↑ 上一级</button>
+              <span id="browserNow" class="browser-now"></span>
+              <button id="browserUse" class="btn primary sm" type="button">添加此目录</button>
+              <button id="browserClose" class="btn ghost sm" type="button">关闭</button>
+            </div>
+            <div id="browserList" class="browser-list"></div>
+          </div>
+          <p class="hint" style="margin:9px 0 0">添加后点「设为当前」，编辑器网页刷新即可看到该目录下的演示文稿。目录列表保存在 <code>.html-ppt-editor/settings.json</code>。</p>
+        </section>
+
+        <!-- 账号管理 -->
+        <section class="card">
+          <div class="card-head"><h2>👥 账号管理</h2><span class="hint">只能在本机创建 / 管理账号</span></div>
+          <div id="userList" class="list"></div>
+          <div class="add-row">
+            <input id="newUser" type="text" maxlength="32" placeholder="用户名（2–32）">
+            <input id="newName" type="text" maxlength="40" placeholder="显示名称（可选）">
+            <input id="newPass" type="password" placeholder="密码（≥4 位）">
+            <select id="newRole"><option value="user">成员</option><option value="admin">管理员</option></select>
+            <button id="btnAddUser" class="btn primary" type="button">创建账号</button>
+          </div>
+          <div id="userError" class="err hidden" style="margin-top:8px"></div>
+          <p class="hint" style="margin:9px 0 0">密码以 PBKDF2-HMAC-SHA256 哈希保存；成员可在编辑器登录、编辑、讨论、批注。</p>
+        </section>
+      </div>
+
+      <!-- 操作日志 -->
+      <section class="card log-card">
+        <div class="card-head"><h2>📝 操作日志</h2><span class="hint">每个账号的修改操作记录在 <code>.html-ppt-editor/audit.log</code>（最近 100 条）</span><button id="btnRefreshLog" class="btn ghost sm" type="button">刷新</button></div>
+        <div id="auditList" class="audit-list"></div>
+      </section>
+    </div>
+  </section>
+</main>
+
+<div id="toastRoot" class="toast-root"></div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => Array.from(document.querySelectorAll(s));
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  let TOKEN = '';
+  let ME = null;
+  let DIRS = [];
+  let browserPath = '';
+
+  function toast(msg, isErr) {
+    const el = document.createElement('div');
+    el.className = 'toast' + (isErr ? ' err' : '');
+    el.textContent = msg;
+    $('#toastRoot').appendChild(el);
+    setTimeout(() => el.remove(), isErr ? 4200 : 2400);
+  }
+
+  async function api(path, opts) {
+    opts = opts || {};
+    const init = { method: opts.method || 'GET', headers: {} };
+    if (opts.body !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      if (TOKEN) init.headers['X-Editor-Token'] = TOKEN;
+      init.body = JSON.stringify(opts.body);
+    }
+    let res;
+    try { res = await fetch(path, init); }
+    catch (err) { throw new Error('无法连接本地服务，请确认编辑器仍在运行'); }
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (err) { /* ignore */ }
+    if (!res.ok) throw new Error((data && data.error) || ('请求失败（HTTP ' + res.status + '）'));
+    return data;
+  }
+
+  function showErr(el, msg) {
+    const e = $(el);
+    if (!e) return;
+    e.textContent = msg || '';
+    e.classList.toggle('hidden', !msg);
+  }
+
+  function showLogin(needsSetup) {
+    ME = null;
+    showErr('#loginError', ''); showErr('#setupError', '');
+    $('#panelView').classList.add('hidden');
+    $('#loginView').classList.remove('hidden');
+    $('#logoutBtn').classList.add('hidden');
+    $('#openEditor').classList.add('hidden');
+    $('#who').textContent = '';
+    $('#loginForm').classList.toggle('hidden', !!needsSetup);
+    $('#setupForm').classList.toggle('hidden', !needsSetup);
+    $('#loginTitle').textContent = needsSetup ? '首次使用 · 创建管理员账号' : '管理员登录';
+    if (!needsSetup) setTimeout(() => { const el = $('#loginUser'); if (el) el.focus(); }, 30);
+    else setTimeout(() => { const el = $('#setupUser'); if (el) el.focus(); }, 30);
+  }
+
+  async function boot() {
+    try {
+      const st = await api('/api/auth/status');
+      if (!st.isLocal) {
+        document.querySelector('main').innerHTML = '<div class="notice" style="margin-top:30px">服务端管理台只能在运行编辑器的电脑上打开。</div>';
+        return;
+      }
+      if (st.authenticated) {
+        ME = st.user;
+        await enterAdmin();
+      } else {
+        showLogin(!!st.needsSetup);
+      }
+    } catch (err) {
+      $('#loginView').classList.remove('hidden');
+      showErr('#loginError', err.message);
+    }
+  }
+
+  function updateWho() {
+    $('#who').innerHTML = ME ? ('<span>' + esc(ME.display_name || ME.username) + '</span><span class="role">' + (ME.role === 'admin' ? '管理员' : '成员') + '</span>') : '';
+    $('#logoutBtn').classList.remove('hidden');
+    $('#openEditor').classList.remove('hidden');
+  }
+
+  async function enterAdmin() {
+    $('#loginView').classList.add('hidden');
+    $('#panelView').classList.remove('hidden');
+    updateWho();
+    if (!ME || ME.role !== 'admin') {
+      $('#notAdmin').classList.remove('hidden');
+      $('#adminArea').classList.add('hidden');
+      return;
+    }
+    $('#notAdmin').classList.add('hidden');
+    $('#adminArea').classList.remove('hidden');
+    try {
+      const bootData = await api('/api/bootstrap');
+      TOKEN = bootData.token || '';
+    } catch (err) {
+      toast('读取编辑器令牌失败：' + err.message, true);
+      return;
+    }
+    await Promise.all([loadDirs(), loadUsers(), loadAudit()]);
+  }
+
+  // ---------------- 目录管理 ----------------
+  async function loadDirs() {
+    try {
+      const data = await api('/api/admin/directories');
+      DIRS = data.directories || [];
+      renderDirs(data.active || '');
+    } catch (err) {
+      showErr('#dirError', err.message);
+    }
+  }
+
+  function renderDirs(active) {
+    $('#activeDir').textContent = active || '—';
+    const box = $('#dirList');
+    if (!DIRS.length) {
+      box.innerHTML = '<div class="hint" style="padding:8px">还没有目录，先添加一个。</div>';
+      return;
+    }
+    box.innerHTML = DIRS.map((d) => {
+      const isActive = !!d.active;
+      return '<div class="row ' + (isActive ? 'active' : '') + '">' +
+        '<div class="pills"><span class="name">' + esc(d.label || d.path) + '</span>' + (isActive ? '<span class="pill active">当前</span>' : '') + (!d.exists ? '<span class="pill">不存在</span>' : '') + '</div>' +
+        '<span class="path">' + esc(d.path) + '</span>' +
+        '<span class="acts">' +
+          (isActive ? '' : '<button class="btn ghost sm" data-activate="' + esc(d.path) + '">设为当前</button><button class="btn link sm" data-remove-dir="' + esc(d.path) + '">移除</button>') +
+        '</span></div>';
+    }).join('');
+  }
+
+  async function addDirectory(path) {
+    showErr('#dirError', '');
+    const p = (path || '').trim();
+    if (!p) { showErr('#dirError', '请输入目录路径'); return; }
+    try {
+      await api('/api/admin/directories', { method: 'POST', body: { path: p } });
+      toast('已添加目录：' + p);
+      $('#dirInput').value = '';
+      await loadDirs();
+    } catch (err) { showErr('#dirError', err.message); }
+  }
+
+  async function activateDirectory(path) {
+    showErr('#dirError', '');
+    try {
+      const res = await api('/api/admin/directories/activate', { method: 'POST', body: { path: path } });
+      toast('已切换当前目录（编辑器刷新后生效）：' + res.root);
+      await loadDirs();
+      await loadAudit();
+    } catch (err) { showErr('#dirError', err.message); }
+  }
+
+  async function removeDirectory(path) {
+    if (!confirm('从管理列表中移除这个目录？\n' + path + '\n（不会删除磁盘上的文件）')) return;
+    showErr('#dirError', '');
+    try {
+      await api('/api/admin/directories/remove', { method: 'POST', body: { path: path } });
+      toast('已移除目录');
+      await loadDirs();
+      await loadAudit();
+    } catch (err) { showErr('#dirError', err.message); }
+  }
+
+  async function loadBrowser(path) {
+    try {
+      const data = await api('/api/admin/listdirs?path=' + encodeURIComponent(path || ''));
+      browserPath = data.path || '';
+      $('#browserNow').textContent = browserPath || '此电脑';
+      $('#browserUp').disabled = !data.parent;
+      $('#browserUp').dataset.parent = data.parent || '';
+      const items = (data.dirs || []).map((d) =>
+        '<button class="browser-item" data-browse="' + esc(d.path) + '" type="button">📁 ' + esc(d.name) + '</button>').join('');
+      $('#browserList').innerHTML = items || '<div class="browser-empty">这里没有子文件夹</div>';
+      $('#browser').classList.remove('hidden');
+    } catch (err) { showErr('#dirError', err.message); }
+  }
+
+  // ---------------- 账号管理 ----------------
+  async function loadUsers() {
+    try {
+      const data = await api('/api/admin/users');
+      const users = data.users || [];
+      $('#userList').innerHTML = users.map((u) => {
+        const isSelf = ME && u.username === ME.username;
+        return '<div class="row">' +
+          '<span class="name">' + esc(u.username) + '</span>' +
+          '<span class="hint">' + esc(u.display_name || '') + '</span>' +
+          '<span class="pill ' + (u.role === 'admin' ? 'roleadmin' : '') + '">' + (u.role === 'admin' ? '管理员' : '成员') + '</span>' +
+          '<span class="acts">' +
+            (isSelf ? '<span class="meta">当前登录</span>' :
+              '<button class="btn link sm" data-reset="' + esc(u.username) + '">重置密码</button><button class="btn link sm" data-del="' + esc(u.username) + '">删除</button>') +
+          '</span></div>';
+      }).join('') || '<div class="hint" style="padding:8px">还没有账号</div>';
+    } catch (err) { showErr('#userError', err.message); }
+  }
+
+  async function addUser() {
+    showErr('#userError', '');
+    const payload = {
+      username: $('#newUser').value.trim(),
+      display_name: $('#newName').value.trim(),
+      password: $('#newPass').value,
+      role: $('#newRole').value,
+    };
+    if (!payload.username) { showErr('#userError', '请输入用户名'); return; }
+    if (payload.password.length < 4) { showErr('#userError', '密码至少需要 4 个字符'); return; }
+    try {
+      await api('/api/admin/users', { method: 'POST', body: payload });
+      toast('已创建账号：' + payload.username);
+      $('#newUser').value = ''; $('#newName').value = ''; $('#newPass').value = '';
+      await Promise.all([loadUsers(), loadAudit()]);
+    } catch (err) { showErr('#userError', err.message); }
+  }
+
+  // ---------------- 操作日志 ----------------
+  async function loadAudit() {
+    try {
+      const data = await api('/api/audit?limit=100');
+      const entries = (data.entries || []).slice().reverse();
+      $('#auditList').innerHTML = entries.map((ev) => {
+        const d = ev.detail && typeof ev.detail === 'object' ? JSON.stringify(ev.detail) : '';
+        return '<div class="audit-row"><span class="t">' + esc(ev.time || '') + '</span>' +
+          '<span class="u">' + esc(ev.user || '—') + '</span>' +
+          '<span class="a">' + esc(ev.action || '') + '</span>' +
+          '<span class="d">' + esc(d) + '</span></div>';
+      }).join('') || '<div class="hint" style="padding:10px">暂无操作日志</div>';
+    } catch (err) {
+      $('#auditList').innerHTML = '<div class="hint" style="padding:10px">读取日志失败：' + esc(err.message) + '</div>';
+    }
+  }
+
+  // ---------------- 事件绑定 ----------------
+  $('#loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    showErr('#loginError', '');
+    const btn = e.target.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      await api('/api/auth/login', { method: 'POST', body: { username: $('#loginUser').value.trim(), password: $('#loginPass').value } });
+      $('#loginPass').value = '';
+      const st = await api('/api/auth/status');
+      ME = st.user;
+      await enterAdmin();
+    } catch (err) { showErr('#loginError', err.message); }
+    finally { btn.disabled = false; }
+  });
+
+  $('#setupForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    showErr('#setupError', '');
+    const p1 = $('#setupPass').value, p2 = $('#setupPass2').value;
+    if (p1 !== p2) { showErr('#setupError', '两次输入的密码不一致'); return; }
+    if (p1.length < 4) { showErr('#setupError', '密码至少需要 4 个字符'); return; }
+    const btn = e.target.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      await api('/api/auth/setup', { method: 'POST', body: { username: $('#setupUser').value.trim(), display_name: $('#setupName').value.trim(), password: p1 } });
+      const st = await api('/api/auth/status');
+      ME = st.user;
+      await enterAdmin();
+    } catch (err) { showErr('#setupError', err.message); }
+    finally { btn.disabled = false; }
+  });
+
+  $('#logoutBtn').addEventListener('click', async () => {
+    try { await api('/api/auth/logout', { method: 'POST', body: {} }); } catch (err) { /* ignore */ }
+    TOKEN = ''; ME = null;
+    try {
+      const st = await api('/api/auth/status');
+      showLogin(!!st.needsSetup);
+    } catch (err) { location.reload(); }
+  });
+
+  $('#btnAddDir').addEventListener('click', () => addDirectory($('#dirInput').value));
+  $('#dirInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addDirectory($('#dirInput').value); } });
+  $('#btnBrowseDir').addEventListener('click', () => loadBrowser($('#dirInput').value.trim() || ''));
+  $('#browserClose').addEventListener('click', () => $('#browser').classList.add('hidden'));
+  $('#browserUp').addEventListener('click', () => { const p = $('#browserUp').dataset.parent; if (p) loadBrowser(p); });
+  $('#browserUse').addEventListener('click', async () => {
+    if (!browserPath) { showErr('#dirError', '请先进入一个目录'); return; }
+    $('#browser').classList.add('hidden');
+    await addDirectory(browserPath);
+  });
+  $('#browserList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-browse]');
+    if (b) loadBrowser(b.dataset.browse);
+  });
+  $('#dirList').addEventListener('click', (e) => {
+    const a = e.target.closest('[data-activate]');
+    if (a) { activateDirectory(a.dataset.activate); return; }
+    const r = e.target.closest('[data-remove-dir]');
+    if (r) removeDirectory(r.dataset.removeDir);
+  });
+  $('#btnAddUser').addEventListener('click', addUser);
+  $('#newPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addUser(); } });
+  $('#userList').addEventListener('click', async (e) => {
+    const r = e.target.closest('[data-reset]');
+    if (r) {
+      const uname = r.dataset.reset;
+      const pw = prompt('给 ' + uname + ' 设置新密码（至少 4 位）：');
+      if (!pw) return;
+      showErr('#userError', '');
+      try {
+        await api('/api/admin/users/password', { method: 'POST', body: { username: uname, password: pw } });
+        toast('已重置 ' + uname + ' 的密码');
+        await loadAudit();
+      } catch (err) { showErr('#userError', err.message); }
+      return;
+    }
+    const d = e.target.closest('[data-del]');
+    if (d) {
+      const uname = d.dataset.del;
+      if (!confirm('确定删除账号 ' + uname + ' 吗？该账号的登录会话也会失效。')) return;
+      showErr('#userError', '');
+      try {
+        await api('/api/admin/users/delete', { method: 'POST', body: { username: uname } });
+        toast('已删除账号：' + uname);
+        await Promise.all([loadUsers(), loadAudit()]);
+      } catch (err) { showErr('#userError', err.message); }
+    }
+  });
+  $('#btnRefreshLog').addEventListener('click', loadAudit);
+
+  boot();
+})();
+</script>
+</body>
+</html>

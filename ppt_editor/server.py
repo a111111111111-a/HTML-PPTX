@@ -92,6 +92,93 @@ class AppState:
             "current": __version__, "state": "idle", "latest": None,
             "message": "等待检查更新", "interval": updaterlib.CHECK_INTERVAL,
         }
+        # 服务端管理台管理的目录列表（持久化在 .html-ppt-editor/settings.json）
+        self.directories: list[dict] = []
+        self._load_directories()
+
+    # -- 服务端管理台：目录管理 -------------------------------------------
+    def _save_settings(self) -> None:
+        try:
+            collablib._atomic_json(self.data_dir / "settings.json", {
+                "directories": self.directories,
+                "active": str(self.root),
+            })
+        except OSError:
+            pass
+
+    def _load_directories(self) -> None:
+        data = collablib._load_json(self.data_dir / "settings.json", {})
+        dirs: list[dict] = []
+        for item in (data.get("directories") or []):
+            if not isinstance(item, dict) or not item.get("path"):
+                continue
+            try:
+                rp = str(Path(str(item["path"])).expanduser().resolve())
+            except OSError:
+                continue
+            if not any(d["path"] == rp for d in dirs):
+                dirs.append({"path": rp, "label": str(item.get("label") or "")})
+        root_s = str(self.root)
+        if not any(d["path"] == root_s for d in dirs):
+            dirs.append({"path": root_s, "label": self.root.name or root_s})
+        self.directories = dirs
+        self._save_settings()
+
+    def directory_list(self) -> list[dict]:
+        out = []
+        for d in self.directories:
+            p = Path(d["path"])
+            out.append({
+                "path": d["path"],
+                "label": d.get("label") or p.name or d["path"],
+                "active": d["path"] == str(self.root),
+                "exists": p.is_dir(),
+            })
+        return out
+
+    def add_directory(self, path: str, label: str = "") -> Path:
+        raw = str(path or "").strip()
+        if not raw:
+            raise decklib.DeckError("请输入目录路径")
+        p = Path(raw).expanduser()
+        if not p.is_absolute():
+            p = self.root / p
+        p = p.resolve()
+        if not p.is_dir():
+            raise decklib.DeckError(f"目录不存在：{path}")
+        s = str(p)
+        if not any(d["path"] == s for d in self.directories):
+            self.directories.append({"path": s, "label": str(label or "").strip() or p.name or s})
+            self._save_settings()
+        return p
+
+    def remove_directory(self, path: str) -> None:
+        raw = str(path or "").strip()
+        if not raw:
+            raise decklib.DeckError("缺少目录路径")
+        try:
+            s = str(Path(raw).expanduser().resolve())
+        except OSError as exc:
+            raise decklib.DeckError(f"无法访问目录：{raw}") from exc
+        if s == str(self.root):
+            raise decklib.DeckError("不能移除当前正在使用的目录，请先切换到其他目录")
+        before = len(self.directories)
+        self.directories = [d for d in self.directories if d["path"] != s]
+        if len(self.directories) == before:
+            raise decklib.DeckError("该目录不在管理列表中")
+        self._save_settings()
+
+    def activate_directory(self, path: str) -> Path:
+        p = self.add_directory(path)
+        with self.lock:
+            self.root = p
+            # 管理台切换目录后，旧的 allowedRoot 边界随之更新（普通用户已不能切目录）
+            self.allowed_root = p
+            self.initial_deck = None
+            self.last_deck = None
+            self.client_dirty = False
+        self._save_settings()
+        return p
 
     def set_root(self, path: str) -> Path:
         p = Path(path).expanduser()
@@ -214,6 +301,48 @@ def _list_dirs(path_str: str, allowed_root: Path | None = None) -> dict:
         "dirs": dirs,
         "allowedRoot": str(allowed),
     }
+
+
+def _list_dirs_any(path_str: str) -> dict:
+    """服务端管理台用的目录浏览器（仅本机管理员接口调用）：可以浏览任意目录 / 驱动器。"""
+    if not path_str:
+        drives = []
+        if os.name == "nt":
+            for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                candidate = f"{letter}:\\"
+                if os.path.isdir(candidate):
+                    drives.append({"name": candidate, "path": candidate})
+        if drives:
+            return {"path": "", "parent": "", "dirs": drives, "drives": True}
+        p = Path.home()
+        return {
+            "path": str(p),
+            "parent": str(p.parent) if p.parent != p else "",
+            "dirs": [{"name": d.name, "path": str(d)} for d in sorted(p.iterdir(), key=lambda c: c.name.lower()) if d.is_dir()],
+            "drives": False,
+        }
+    p = Path(path_str).expanduser()
+    try:
+        p = p.resolve()
+        if p.is_file():
+            p = p.parent
+    except OSError as exc:
+        raise decklib.DeckError(f"无法访问目录：{path_str}") from exc
+    if not p.is_dir():
+        raise decklib.DeckError(f"目录不存在：{path_str}")
+    dirs = []
+    try:
+        for child in sorted(p.iterdir(), key=lambda c: c.name.lower()):
+            try:
+                if child.is_dir() and not child.name.startswith(".") and child.name not in (
+                    "node_modules", "__pycache__", decklib.BACKUP_DIRNAME
+                ):
+                    dirs.append({"name": child.name, "path": str(child)})
+            except OSError:
+                continue
+    except OSError as exc:
+        raise decklib.DeckError(f"无法读取目录：{path_str}") from exc
+    return {"path": str(p), "parent": "" if p.parent == p else str(p.parent), "dirs": dirs, "drives": False}
 
 
 class EditorHTTPServer(ThreadingHTTPServer):
@@ -397,6 +526,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._serve_web_file("index.html")
         if path.startswith("/static/"):
             return self._serve_web_file(path[len("/static/"):])
+        if path in ("/admin", "/admin/"):
+            # 服务端管理台：只允许运行本机的浏览器访问（远程 Host / 非回环 → 403）
+            if not self._is_local_request():
+                return self._send_bytes(
+                    403,
+                    '<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;padding:40px">'
+                    '<h2>仅限本机访问</h2><p>服务端管理台只能在运行编辑器的电脑上打开。</p></body>'.encode("utf-8"),
+                    "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+            return self._serve_web_file("admin.html")
 
         if path == "/api/health":
             return self._send_json({"ok": True, "version": __version__})
@@ -456,6 +594,16 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 return self._send_error_json(*err)
             return self._send_json({"users": state.collab.list_users()})
+        if path == "/api/admin/directories":
+            admin, err = self._admin_local_gate()
+            if err:
+                return self._send_error_json(*err)
+            return self._send_json({"directories": state.directory_list(), "active": str(state.root)})
+        if path == "/api/admin/listdirs":
+            admin, err = self._admin_local_gate()
+            if err:
+                return self._send_error_json(*err)
+            return self._send_json(_list_dirs_any((query.get("path") or [""])[0]))
         if path == "/api/audit":
             admin, err = self._admin_local_gate()
             if err:
@@ -466,7 +614,10 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 100
             return self._send_json({"entries": state.collab.recent_audit(limit)})
         if path == "/api/listdirs":
-            # 目录浏览只允许在启动时指定的目录（allowed_root）以内
+            # 旧接口：仅本机管理员可调用（编辑网页已不再提供目录选择；管理台用 /api/admin/listdirs）
+            admin, err = self._admin_local_gate()
+            if err:
+                return self._send_error_json(*err)
             return self._send_json(_list_dirs((query.get("path") or [""])[0], state.allowed_root))
         if path == "/api/backups":
             deck_id = (query.get("id") or [""])[0]
@@ -562,6 +713,9 @@ class Handler(BaseHTTPRequestHandler):
         data = self._read_json()
 
         if path == "/api/root":
+            admin, err = self._admin_local_gate()
+            if err:
+                return self._send_error_json(*err)
             raw = str(data.get("path") or "")
             with state.lock:
                 old_root = str(state.root)
@@ -676,6 +830,20 @@ class Handler(BaseHTTPRequestHandler):
             admin, err = self._admin_local_gate()
             if err:
                 return self._send_error_json(*err)
+            if path == "/api/admin/directories":
+                p = state.add_directory(str(data.get("path") or ""), str(data.get("label") or ""))
+                state.collab.audit("admin.directory.add", admin["username"], {"path": str(p)})
+                return self._send_json({"ok": True, "directories": state.directory_list(), "active": str(state.root)})
+            if path == "/api/admin/directories/activate":
+                p = state.activate_directory(str(data.get("path") or ""))
+                state.collab.audit("admin.directory.activate", admin["username"], {"path": str(p)})
+                return self._send_json({"ok": True, "root": str(state.root), "active": str(state.root),
+                                        "directories": state.directory_list(),
+                                        "decks": decklib.discover_decks(state.root)})
+            if path == "/api/admin/directories/remove":
+                state.remove_directory(str(data.get("path") or ""))
+                state.collab.audit("admin.directory.remove", admin["username"], {"path": data.get("path")})
+                return self._send_json({"ok": True, "directories": state.directory_list(), "active": str(state.root)})
             if path == "/api/admin/users":
                 username = str(data.get("username") or "").strip()
                 password = str(data.get("password") or "")
@@ -827,7 +995,9 @@ def serve(root: Path | str, port: int = 0, open_browser: bool = True,
     if initial_deck:
         shown = (state.root.name or str(state.root)) if initial_deck in (".", "") else initial_deck
         print(f"  直接打开：{shown}")
+    admin_url = url.rstrip("/") + "/admin"
     print(f"  打开地址：{url}")
+    print(f"  服务端管理台：{admin_url}  （仅本机可打开：管理用户 / 目录 / 操作日志）")
     print("  停止服务：Ctrl + C")
     if updaterlib.updater_enabled():
         print("  自动更新：每 3 分钟检查 GitHub Releases，有新版本会自动下载并重启")
@@ -843,11 +1013,15 @@ def serve(root: Path | str, port: int = 0, open_browser: bool = True,
             extra = " …" if idx == 9 and len(found) > 10 else ""
             print(f"    · [{kind_label.get(d['kind'], d['kind'])}] {d['title']}（{d['slideCount']} 页）{extra}")
     else:
-        print("  提示：该目录下没有发现 HTML 演示，可以在打开的页面里输入其他路径。")
+        print("  提示：该目录下没有发现 HTML 演示；请在服务端管理台中添加 / 切换目录后重新扫描。")
+    if state.collab.user_count() == 0:
+        print("  还没有账号：请在本机打开「服务端管理台」创建管理员账号。")
     print(line)
     sys.stdout.flush()
     if open_browser:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        # 首次运行（还没有账号）→ 打开服务端管理台完成初始化；否则打开展示编辑器
+        target = admin_url if state.collab.user_count() == 0 else url
+        threading.Timer(0.6, lambda: webbrowser.open(target)).start()
 
     # 自动更新：仅打包后的 Windows exe 启用（源码运行不自动替换自身）
     update_service = None

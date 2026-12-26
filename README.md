@@ -18,7 +18,7 @@
 - [快捷键](#快捷键)
 - [编辑与放映为什么可以兼得](#编辑与放映为什么可以兼得)
 - [数据安全与备份](#数据安全与备份)
-- [账号、讨论区与批注备注（0.1.1 起）](#账号讨论区与批注备注011-起)
+- [服务端管理台与账号（0.1.1 起）](#服务端管理台与账号011-起)
 - [自动更新（Windows exe）](#自动更新windows-exe)
 - [项目结构](#项目结构)
 - [测试](#测试)
@@ -30,7 +30,7 @@
 
 **环境要求**：Python 3.10+（Windows / macOS / Linux 均可），浏览器推荐 Edge / Chrome 120+。
 
-> **0.1.1 起需要登录**：首次使用会在本机页面显示「创建管理员账号」表单（账号只能在运行本机的服务端页面创建）；之后管理员可在标题栏「账号管理」里添加成员账号。详见 [账号、讨论区与批注备注](#账号讨论区与批注备注011-起)。
+> **0.1.1 起：编辑网页需要登录，且不再有任何目录选择 / 账号管理入口。** 账号与演示目录都在**本机服务端管理台** `http://127.0.0.1:<端口>/admin` 里管理（首次没有账号时启动会自动打开该页面）；编辑器里只保留「服务端设置的当前演示目录」和「重新扫描」。详见 [服务端管理台与账号](#服务端管理台与账号)。
 
 ### 启动时输入路径
 
@@ -54,8 +54,9 @@ python html_ppt_editor.py
 - **直接回车** = 扫描当前目录；可输入 / 粘贴任意目录路径（前后带引号也行，`~`、`%USERPROFILE%` 等会展开）；
 - 也可以直接输入某个 **`.html` 文件**（如 `…\deck-3k\index.html`）：会扫描它所在目录，并**在网页里直接打开这份演示**；
 - 输入错误会重新提示，输入 `q` 退出；
-- 进入网页后仍可以改路径，但**范围仅限启动时指定的目录以内**：主页「当前扫描目录」下方的**路径输入框**，可输入该目录的子目录或其中的 `.html` 文件路径（还保留「浏览文件夹…」目录选择器，也只能浏览这个范围）；超出范围会被拒绝。要换到其他/更上层目录，请重新启动程序并在启动时输入新路径；
-- 启动时输入的路径就是**安全边界（allowedRoot）**：之后的网页目录选择 / 路径输入 / 文件读取都不能越出这个目录；
+- **网页端不再提供目录选择**（路径输入框、浏览文件夹、选择其他目录、账号管理都已从编辑网页删掉）；编辑器只显示服务端设置的当前演示目录，打开该目录下的文稿。
+- 要添加 / 切换演示目录：在运行本机的**服务端管理台** `http://127.0.0.1:<端口>/admin` 中操作（见 [服务端管理台与账号](#服务端管理台与账号)）。普通用户不能切目录，`/api/root`、`/api/listdirs`、`/api/admin/*` 对普通账号返回 403；
+- 启动时输入的路径是**初始演示目录**（会加入管理台的目录列表并被设为当前）；之后管理台可以添加更多目录并切换当前目录。
 - 也可以跳过提示，直接在命令行给参数：
 
 ```powershell
@@ -96,10 +97,9 @@ Windows 也可以直接 **双击 `启动HTML演示编辑器.bat`**（会进入�
 
 ### 主页（选择文稿）
 
-- 自动扫描当前目录（含子目录）的 HTML 演示，卡片显示**第一页真实缩略预览**、类型、页数、画布尺寸、文件大小、修改时间；
-- 顶部有**路径输入框**：直接粘贴目录或 `.html` 文件路径，按回车 / 点「打开」立即切换扫描目录；输入 `.html` 文件会直接打开那份演示；
-- 「浏览文件夹…」打开目录选择器：可以逐级浏览、直接输入路径、查看 Windows 驱动器；「重新扫描」可刷新结果；
-- 只有 1 份文稿时会自动打开；URL 记住当前 `#deck=…&slide=…`，刷新页面不丢位置。
+- 自动扫描服务端设置的当前演示目录（含子目录）的 HTML 演示，卡片显示**第一页真实缩略预览**、类型、页数、画布尺寸、文件大小、修改时间；
+- 主页只**只读显示当前演示目录**（由服务端管理台设置）和「重新扫描」按钮；**没有路径输入框 / 浏览文件夹 / 选择其他目录 / 账号管理**；
+- 只有 1 份文稿时会自动打开；URL 记住当前 `#deck=…&slide=…`，刷新页面不丢位置；目录被管理台切换后，刷新页面可见新目录的演示。
 
 
 ### 编辑器（WPS 演示风格三栏布局）
@@ -220,9 +220,10 @@ HTML PPT 的页内常常有脚本（倒计时、白板画板、翻牌、视频�
 
 - **只监听本机** `127.0.0.1`；所有 POST（保存、切换目录、恢复备份）都需要页面启动时下发的随机 `X-Editor-Token`。
 - **路径限制**：`/raw/`、`/api/save` 等接口按解析后的真实路径校验，必须落在当前扫描目录 / `slides` 目录内，拒绝 `..` 逃逸。
-- **登录保护**：除登录状态 / health / 静态页面外，所有 API 与 `/raw/` 都需要登录会话；账号与协作数据在 `.html-ppt-editor/`，建号 / 账号管理仅本机管理员可用。
-- **网页端目录边界（allowedRoot）**：启动时指定的目录是网页端可访问的最大范围，`/api/listdirs` 只能列出这个目录及其子目录（不再列出 Windows 驱动器 / 主目录；`parent` 最多回到 allowedRoot），`/api/root` 只能把扫描根切换到 allowedRoot 内的子目录，`/raw/` 也只能读 allowedRoot 内的文件。符号链接 / 联接按真实解析后的路径校验，指向 allowedRoot 之外的会被过滤 / 拒绝。想访问其他目录只能重新启动并在启动时输入该路径。
-- `GET /api/bootstrap` 会返回 `allowedRoot`（启动目录）与当前 `root`；界面里的目录选择器 / 路径输入据此限制范围。
+- **登录保护**：除登录状态 / health / 静态页面外，所有 API 与 `/raw/` 都需要登录会话；账号与协作数据在 `.html-ppt-editor/`。
+- **网页端目录选择已删除 + 目录管理只在服务端管理台**：编辑网页没有路径输入 / 目录浏览 / 切换目录；`/api/root`、`/api/listdirs` 以及全部 `/api/admin/*` 都要求**本机管理员**（回环地址 + Host 为 localhost / 127.0.0.1 + admin 角色），普通账号返回 403。添加 / 浏览 / 激活目录只能在 `/admin` 管理台里做。
+- **`/raw/` 仍限制在当前演示目录内**（按真实解析路径校验，拒绝 `..` 与越界符号链接）；当前演示目录由管理台设置，启动时传入的目录为初始值。
+- `GET /api/bootstrap` 返回当前 `root`（管理台激活的演示目录）与 `rootName`；编辑器主页只读显示该目录，不再提供编辑入口。
 - **每次保存前自动备份**被覆盖的文件到：
   `<扫描目录>/.ppt-editor-backups/<YYYYMMDD-HHMMSS>/…`（保留相对目录结构，最近 24 份）。
 - **原子写**：同目录临时文件 + `os.replace`，避免写一半的 HTML。
@@ -236,24 +237,34 @@ HTML PPT 的页内常常有脚本（倒计时、白板画板、翻牌、视频�
 
 ---
 
-## 账号、讨论区与批注备注（0.1.1 起）
+## 服务端管理台与账号（0.1.1 起）
 
-从 0.1.1 起，网页需要**登录**后使用；**账号只能在运行本机的服务端页面创建**。
+从 0.1.1 起，网页需要**登录**后使用；**账号与演示目录只在运行本机的服务端管理台管理**，编辑网页不再提供任何目录选择或账号管理入口。
+
+### 服务端管理台 `/admin`
+
+- 地址：`http://127.0.0.1:<端口>/admin`（启动时终端会打印；**首次运行还没有账号时会自动在浏览器打开**）。
+- **仅本机可访问**：`/admin` 与 `/api/admin/*` 会校验请求来自本机回环且 `Host` 是 `localhost` / `127.0.0.1`；远程端打不开管理台，也不能建号 / 改目录。
+- **首次使用**：管理台显示「首次使用 · 创建管理员账号」表单（用户名 / 显示名称 / 密码），创建后进入管理台。
+- 功能：
+  - **👥 账号管理**：账号列表、创建新账号（成员 / 管理员）、重置密码、删除账号；
+  - **📁 演示目录**：查看当前激活目录、添加目录（直接输入路径，或用「浏览…」目录浏览器浏览任意目录 / 驱动器）、**设为当前**、移除（不会删磁盘文件）；列表保存在 `.html-ppt-editor/settings.json`；
+  - **📝 操作日志**：查看最近的账号操作日志。
+- 管理台右上角「打开编辑器 ↗」可跳到编辑网页；编辑器标题栏对**本机管理员**也会显示「管理台 ↗」链接。
+- 编辑器首页只读显示当前演示目录；管理员在管理台「设为当前」后，用户刷新编辑网页即可看到新目录的演示文稿。
 
 ### 登录与账号
 
-- **首次使用**：本机浏览器打开页面 → 自动显示「首次使用 · 创建管理员账号」表单（用户名 / 显示名称 / 密码），创建后自动登录。
-- **账号管理**：本机管理员标题栏有「账号管理」按钮 → 查看账号列表、**创建新账号**（成员 / 管理员）、重置密码、删除账号，并查看最近操作日志。
-- **仅本机可建号**：`/api/auth/setup`、`/api/admin/*` 会校验请求来自本机回环且 `Host` 是 `localhost` / `127.0.0.1`；远程端（端口转发 / 隧道等）只能登录，不能创建 / 管理账号。
+- 编辑网页 `/`：直接显示登录表单；还没有账号时只提示去本机服务端管理台创建（网页里没有注册 / 建号表单）。
 - 密码使用 PBKDF2-HMAC-SHA256（20 万轮 + 随机盐）保存；登录会话是 `HttpOnly; SameSite=Strict` 的 Cookie，默认 30 天。
-- 数据保存在启动目录下的隐藏目录 `.html-ppt-editor/`：`users.json`（账号）、`sessions.json`（会话）、`audit.log`（操作日志）、`collab.json`（讨论 + 批注/备注）；不会被演示扫描器当成文稿。
+- 数据保存在启动目录的隐藏目录 `.html-ppt-editor/`：`users.json`（账号）、`sessions.json`（会话）、`audit.log`（操作日志）、`collab.json`（讨论 + 批注/备注）、`settings.json`（管理台目录列表）；不会被演示扫描器当成文稿。
 - 未登录时 `/api/*`（除 `/api/auth/status`、`/api/health`）与 `/raw/*` 都返回 `401`。
 
 ### 操作日志（按账号记录修改）
 
 - 记录在 `<启动目录>/.html-ppt-editor/audit.log`，每行一条 JSON：`time / ts / user / action / detail`。
 - 覆盖：`save`（账号、deck、页数、页标签、客户端摘要 `summary`、备份名）、`discussion.add` / `discussion.delete`、`annotation.add` / `annotation.delete`、`backup.restore`、`root.switch`、`auth.login` / `auth.login.fail` / `auth.logout`、`admin.user.create` / `admin.user.password` / `admin.user.delete`。
-- 管理员「账号管理」底部显示最近 30 条；`GET /api/audit?limit=…`（本机管理员）可读取。
+- 服务端管理台「📝 操作日志」显示最近 100 条；`GET /api/audit?limit=…`（本机管理员）可读取。
 
 ### 讨论区
 
@@ -297,11 +308,12 @@ html_ppt_editor.py            入口（命令行）
 ppt_editor/
   __init__.py                 版本号
   decks.py                    文档发现 / 解析 / 保存 / 备份 / 恢复（纯逻辑，无 HTTP 依赖）
-  server.py                   本地 HTTP 服务 + JSON API + Range 静态文件 + 目录选择 + 登录校验
+  server.py                   本地 HTTP 服务 + JSON API + Range 静态文件 + 登录校验 + 管理台 API / 目录管理
   collab.py                   账号 / 会话 / 操作日志 / 讨论区 / 批注与备注（.html-ppt-editor/）
   updater.py                  GitHub 自动更新：版本比较 / 下载校验 / 更新助手 / 重启交接
 web/
-  index.html                  编辑器的 HTML 骨架（SVG 图标、功能区、面板、模态框）
+  index.html                  编辑器的 HTML 骨架（SVG 图标、功能区、面板、模态框；已无目录选择 / 账号管理）
+  admin.html                  服务端管理台（仅本机 /admin：账号管理 · 目录管理 · 操作日志，内联 CSS/JS）
   app.css                     WPS 风格界面样式
   app.js                      编辑器全部前端逻辑（原生 JS，无构建步骤）
   vendor/vanilla-tilt.min.js  内置 Vanilla-Tilt 1.8.1（MIT），供「特效」内联注入
@@ -313,10 +325,9 @@ tests/
   e2e_interact.mjs            47 项交互断言：选中 / 编辑 / 撤销 / 保存 / 拖动 / 新增页 / 预览 / 单文件版…
   e2e_design_demo.mjs         设计稿宽松 manifest 的编辑 + 保存
   e2e_backup.mjs              保存备份 → 历史弹窗 → 恢复
-  e2e_effects.mjs             主页路径输入（目录 / .html）→ 特效：Vanilla-Tilt / Liquid Glass / 自定义注入
+  e2e_effects.mjs             主页无目录选择 → 直接打开子目录设计稿 → 特效：Vanilla-Tilt / Liquid Glass / 自定义注入
   e2e_activity.mjs            编辑 → /api/update.clientDirty=true → 保存 → false（自动更新等待保存用）
-  e2e_scope.mjs               目录边界：启动目录之外的路径被拒绝，目录选择器不能越出 allowedRoot
-  e2e_collab.mjs              登录 / 首次建管理员 / 账号管理建号 / 批注备注 / 讨论区 / 操作日志
+  e2e_collab.mjs              服务端管理台（建管理员 / 建号 / 目录添加·激活·浏览 / 日志）+ 编辑器无目录选择 + 登录 / 批注 / 讨论
 SECURITY.md                   安全公告（0.1.0 / 0.1.0.test 下架说明）
 启动HTML演示编辑器.bat         Windows 双击启动（启动提示输入路径）
 ```
@@ -330,6 +341,8 @@ SECURITY.md                   安全公告（0.1.0 / 0.1.0.test 下架说明）
 | GET | `/api/auth/status` | 登录状态（`authenticated` / `user` / `needsSetup` / `isLocal` / `canManageUsers`） |
 | POST | `/api/auth/login` · `/api/auth/setup` · `/api/auth/logout` | 登录 / 首次创建管理员（仅本机）/ 退出（Cookie 会话） |
 | GET/POST | `/api/admin/users` | 账号列表 / 创建账号（本机管理员）；`/api/admin/users/password`、`/api/admin/users/delete` 同理 |
+| GET/POST | `/api/admin/directories` | 目录列表 / 添加目录（本机管理员）；`/api/admin/directories/activate` 设为当前、`/api/admin/directories/remove` 移除 |
+| GET | `/api/admin/listdirs?path=…` | 管理台目录浏览器（本机管理员，可浏览任意目录 / 驱动器） |
 | GET | `/api/collab?deck=…` | 该文稿的讨论与批注 / 备注 |
 | POST | `/api/discussions` · `/api/discussions/delete` | 发表 / 删除讨论 |
 | POST | `/api/annotations` · `/api/annotations/delete` | 添加 / 删除批注框 · 备注框（可带 anchor） |
@@ -338,8 +351,8 @@ SECURITY.md                   安全公告（0.1.0 / 0.1.0.test 下架说明）
 | GET | `/api/deck?id=…` | 读取整份文稿（含每页 HTML、共享 CSS、`baseUrl`/`shellUrl`） |
 | POST | `/api/save` | 保存 `{id, slides:[{label, html, file}]}` |
 | GET | `/api/slide-preview?id=…&index=…` | 单页独立预览文档（供卡片缩略图等） |
-| GET | `/api/listdirs?path=…` | 目录选择器（只允许 allowedRoot 及其子目录） |
-| POST | `/api/root` | 切换扫描目录（也支持传 `.html` 文件路径：定位到其所在目录并设置 `initialDeck`） |
+| GET | `/api/listdirs?path=…` | 旧目录接口：仅本机管理员（编辑网页已不再调用） |
+| POST | `/api/root` | 旧切换目录接口：仅本机管理员（编辑网页已不再调用；管理台用 `/api/admin/directories/activate`） |
 | GET | `/api/backups?id=…` | 历史备份列表 |
 | POST | `/api/backup/restore` | 恢复某个备份 |
 | GET | `/api/update` | 自动更新状态（state / latest / message / clientDirty / clientHeartbeatAge） |
@@ -370,16 +383,15 @@ python html_ppt_editor.py tests/_e2e_root --no-browser --port 8765
 node tests/e2e_interact.mjs       # 47/47 通过：选中→编辑→撤销→保存→字号→拖动→新增页→预览→单文件版
 node tests/e2e_design_demo.mjs    # 宽松 manifest 设计稿编辑保存
 node tests/e2e_backup.mjs         # 保存备份 → 历史恢复 → 自动备份
-node tests/e2e_effects.mjs        # 13/13：网页输入目录 / .html 路径 → 特效选项卡 → Tilt / Glass / 自定义注入
+node tests/e2e_effects.mjs        # 13/13：主页无目录选择 → 子目录设计稿 → 特效选项卡 → Tilt / Glass / 自定义注入
 node tests/e2e_activity.mjs       # 编辑后 clientDirty=true → 保存后 false（自动更新重启前的等待依据）
-node tests/e2e_scope.mjs          # 目录边界 UI：输入启动目录外路径被拒绝；目录选择器不能越出 allowedRoot
-node tests/e2e_collab.mjs         # 登录 / 首次建管理员 / 账号管理建号 / 批注备注 / 讨论区 / 操作日志
+node tests/e2e_collab.mjs         # 21/21：服务端管理台建管理员/建号/目录管理/日志 + 编辑器无目录选择 + 登录/批注/讨论
 node tests/e2e_smoke.mjs          # 截图（docs/screenshots）
 ```
 
 也可以在另一个目录运行（用 `EDITOR_URL` 指向服务）：`EDITOR_URL=http://127.0.0.1:8765/ node tests/e2e_interact.mjs`。
 
-**本次开发实际结果**：`Ran 44 tests … OK`；`e2e_interact` 47/47、`e2e_design_demo` 全部通过、`e2e_backup` 6/6、`e2e_effects` 13/13、`e2e_scope` 5/5、`e2e_collab` 15/15（UI 建管理员 → 建号 alice → 批注/备注 → 讨论 → 保存 → `audit.log` 记录 → 批注不写进 HTML）；启动提示已用真实管道输入验证；自动更新用「旧 0.1.0 + 假 GitHub 0.1.1」真实 exe 模拟验证通过；目录边界（allowedRoot）单测 + E2E 均验证外部路径被拒。
+**本次开发实际结果**：`Ran 44 tests … OK`；`e2e_collab` 21/21（服务端管理台 UI 首次建管理员 → 建号 alice → 添加目录 / 设为当前 / 浏览 / 切回 → 编辑器无目录选择 → 批注/备注/讨论 → alice 保存 → 普通成员调目录接口 403 → `audit.log` 记录 → 批注不写进 HTML）；`e2e_interact` 47/47、`e2e_design_demo` 全部通过、`e2e_backup` 6/6、`e2e_effects` 13/13；自动更新用「旧 0.1.0 + 假 GitHub 0.1.1」真实 exe 模拟验证通过。
 
 ---
 

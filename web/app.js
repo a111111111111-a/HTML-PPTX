@@ -225,8 +225,8 @@
       chip.textContent = u ? ((u.display_name || u.username) + (u.role === 'admin' ? ' · 管理员' : '')) : '';
       chip.title = u ? ('@' + u.username + ' · ' + (u.role === 'admin' ? '管理员' : '成员')) : '';
     }
-    const adminBtn = $('#btnAdminUsers');
-    if (adminBtn) adminBtn.classList.toggle('hidden', !S.canManageUsers);
+    // 只有「本机管理员」才会看到服务端管理台入口（管理台本身也只允许本机访问）
+    $$('.admin-console-link').forEach((a) => a.classList.toggle('hidden', !S.canManageUsers));
   }
 
   async function refreshBootstrap() {
@@ -246,8 +246,11 @@
   }
 
   function renderPicker() {
-    const rootInput = $('#rootPathInput');
-    if (rootInput) rootInput.value = S.root || '';
+    const rootDisplay = $('#rootDisplay');
+    if (rootDisplay) {
+      rootDisplay.textContent = S.root || S.rootName || '—';
+      rootDisplay.title = '当前演示目录由服务端管理员在「服务端管理台」设置';
+    }
     $('#deckCount').textContent = S.decks.length;
     const grid = $('#deckGrid');
     const empty = $('#deckEmpty');
@@ -2402,76 +2405,6 @@
   }
 
   // ---------------------------------------------------------
-  // 目录选择器
-  // ---------------------------------------------------------
-  async function openDirModal(startPath) {
-    let current = startPath || S.root || '';
-    const render = async (p) => {
-      let data;
-      try {
-        data = await api('/api/listdirs?path=' + encodeURIComponent(p || ''));
-      } catch (err) {
-        toast(err.message, 'error');
-        return;
-      }
-      current = data.path || '';
-      const items = (data.dirs || []).map((d) =>
-        '<button class="dir-item" data-dir="' + esc(d.path) + '"><svg class="ic"><use href="#i-folder"></use></svg>' +
-        '<span class="dname">' + esc(d.name) + '</span><span class="dsub">›</span></button>'
-      ).join('');
-      const head =
-        '<div class="modal-head"><div class="modal-title">选择要扫描的目录</div>' +
-        '<button class="modal-x" data-close-modal title="关闭"><svg class="ic"><use href="#i-close"></use></svg></button></div>' +
-        '<div class="modal-body">' +
-        '<div class="dir-now">' + esc(data.path || '此电脑') + '</div>' +
-        '<div class="dir-row"><input id="dirPathInput" type="text" spellcheck="false" value="' + esc(data.path) + '" placeholder="直接输入文件夹路径，回车前往…">' +
-        '<button class="btn ghost" id="dirGo">前往</button></div>' +
-        '<div class="dir-list">' +
-        (data.parent ? '<button class="dir-item" data-dir="' + esc(data.parent) + '"><svg class="ic"><use href="#i-arrow-up"></use></svg><span class="dname">上一级目录</span></button>' : '') +
-        (items || '<div class="dir-empty">这里没有子文件夹</div>') +
-        '</div></div>' +
-        '<div class="modal-foot"><button class="btn ghost" data-close-modal>取消</button>' +
-        '<button class="btn primary" id="dirUse">使用此文件夹</button></div>';
-      openModal(head);
-      $$('#modalBox .dir-item').forEach((b) => b.addEventListener('click', () => render(b.dataset.dir)));
-      $('#dirGo').addEventListener('click', () => render($('#dirPathInput').value.trim()));
-      $('#dirPathInput').addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); render($('#dirPathInput').value.trim()); }
-      });
-      $('#dirUse').addEventListener('click', () => applyRoot(current));
-    };
-    await render(current);
-  }
-
-  async function applyRoot(path) {
-    if (!path) { toast('请选择目录', 'error'); return; }
-    if (S.deck && S.dirty && !confirm('切换目录会放弃当前未保存的修改，继续吗？')) return;
-    try {
-      const data = await api('/api/root', { method: 'POST', body: { path: path } });
-      S.token = data.token; S.root = data.root; S.rootName = data.rootName; S.decks = data.decks || [];
-      S.initialDeck = data.initialDeck || '';
-      S.deck = null; S.dirty = false; S.selected = null; S.editing = null; S.frameState = null;
-      const frame = $('#slideFrame');
-      frame.removeAttribute('srcdoc');
-      frame.src = 'about:blank';
-      closeModal();
-      showView('picker');
-      renderPicker();
-      writeHash();
-      document.title = 'HTML 演示编辑器';
-      toast('已切换到：' + data.root, 'success');
-      // 输入的路径是一个 .html 文件 → 直接打开这份演示
-      if (S.initialDeck && S.decks.some((d) => d.id === S.initialDeck)) {
-        const target = S.initialDeck;
-        S.initialDeck = '';
-        await openDeck(target, 1);
-      }
-    } catch (err) {
-      toast('切换目录失败：' + err.message, 'error');
-    }
-  }
-
-  // ---------------------------------------------------------
   // 历史备份与恢复
   // ---------------------------------------------------------
   async function openBackups() {
@@ -2549,7 +2482,8 @@
       '• 新建/删除/移动幻灯片会改写 <b>window.DECK_MANIFEST</b>；新增页面的文件在保存时生成。<br>' +
       '• 单文件离线版（EMBEDDED_SLIDES）与多文件工程（slides/*.html）都支持编辑。<br>' +
       '• 「特效」选项卡可一键引入 Vanilla-Tilt（内联脚本，离线可用）/ Liquid Glass 纯 CSS 兼容层，也可以自定义注入任意 CSS·JS；这些效果在预览 / 放映时生效，保存后保留。<br>' +
-      '• 主页顶部的路径输入框可直接输入目录或 .html 文件路径；启动时终端也会先提示输入路径。<br>' +
+      '• 登录：账号由运行本机的「服务端管理台」（/admin）创建；成员账号可登录编辑、讨论、批注。<br>' +
+      '• 目录：编辑网页不再提供路径输入 / 选择目录；演示目录在服务端管理台里添加、浏览并「设为当前」。<br>' +
       '• 打包版 exe 每 3 分钟检查 GitHub Releases，有新版本会自动下载并重启（继承当前目录 / 端口 / 当前文稿）；有未保存修改时会等你保存后再重启。' +
       '</div></div>'
     );
@@ -2583,30 +2517,13 @@
         showLoginError(err.message, 'login');
       } finally { if (btn) btn.disabled = false; }
     });
-    $('#setupForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const username = $('#setupUser').value.trim();
-      const display_name = $('#setupName').value.trim();
-      const p1 = $('#setupPass').value, p2 = $('#setupPass2').value;
-      if (p1 !== p2) { showLoginError('两次输入的密码不一致', 'setup'); return; }
-      if (p1.length < 4) { showLoginError('密码至少需要 4 个字符', 'setup'); return; }
-      const btn = e.target.querySelector('button[type="submit"]');
-      if (btn) btn.disabled = true;
-      try {
-        await api('/api/auth/setup', { method: 'POST', body: { username, display_name, password: p1 } });
-        showLoginError('', 'setup');
-        await authGate();
-      } catch (err) {
-        showLoginError(err.message, 'setup');
-      } finally { if (btn) btn.disabled = false; }
-    });
     $('#btnLogout').addEventListener('click', async () => {
       if (S.dirty && !confirm('当前有未保存的修改，退出登录将丢失。仍要退出吗？')) return;
       try { await api('/api/auth/logout', { method: 'POST', body: {} }); } catch (err) { /* ignore */ }
       S.dirty = false;
       location.reload();
     });
-    $('#btnAdminUsers').addEventListener('click', () => { openAdminUsers(); });
+    // 编辑网页不再提供账号管理 / 目录选择：这些都在本机的「服务端管理台」(/admin) 里
 
     // 批注 / 讨论区
     $('#btnAddAnno').addEventListener('click', addAnnotationFromForm);
@@ -2620,28 +2537,14 @@
     $('#annoList').addEventListener('click', onAnnoListClick);
     $('#discussList').addEventListener('click', onDiscussListClick);
 
-    // 主页
-    $('#btnPickRoot').addEventListener('click', () => openDirModal(S.root));
-    $('#btnPickRootEmpty').addEventListener('click', () => openDirModal(S.root));
-    $('#btnRefreshDecks').addEventListener('click', async () => {
+    // 主页：只保留「重新扫描」（目录由服务端管理台设置；网页不再有路径输入 / 选择目录）
+    const refreshDecks = async () => {
       try { await refreshBootstrap(); toast('已重新扫描目录', 'success'); }
       catch (err) { toast(err.message, 'error'); }
-    });
-    // 主页路径输入框：输入目录或 .html 文件路径 → 打开
-    const applyRootInput = () => {
-      const inp = $('#rootPathInput');
-      const value = inp ? inp.value.trim() : '';
-      if (!value) { toast('请输入目录或 .html 文件路径', 'error'); return; }
-      applyRoot(value);
     };
-    const applyRootBtn = $('#btnApplyRoot');
-    if (applyRootBtn) applyRootBtn.addEventListener('click', applyRootInput);
-    const rootPathInput = $('#rootPathInput');
-    if (rootPathInput) {
-      rootPathInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); applyRootInput(); }
-      });
-    }
+    $('#btnRefreshDecks').addEventListener('click', refreshDecks);
+    const refreshDecksEmpty = $('#btnRefreshDecksEmpty');
+    if (refreshDecksEmpty) refreshDecksEmpty.addEventListener('click', refreshDecks);
 
     // 功能区标签
     $$('.rtab').forEach((b) => b.addEventListener('click', () => setRibbonTab(b.dataset.tab)));
@@ -3098,89 +3001,6 @@
     } catch (err) { toast(err.message, 'error'); }
   }
 
-  // ---------------------------------------------------------
-  // 账号管理（仅运行本机的管理员；服务端会再校验）
-  // ---------------------------------------------------------
-  function openAdminUsers() {
-    if (!S.canManageUsers) { toast('账号只能在运行编辑器的电脑上，由本机管理员创建 / 管理', 'error'); return; }
-    showAdminUsersModal();
-  }
-
-  async function showAdminUsersModal() {
-    let data, auditData;
-    try {
-      data = await api('/api/admin/users');
-      auditData = await api('/api/audit?limit=30');
-    } catch (err) { toast('读取账号失败：' + err.message, 'error'); return; }
-    const users = data.users || [];
-    const rows = users.map((u) => {
-      const isSelf = u.username === (S.user && S.user.username);
-      const acts = isSelf ? '<span class="udisplay">当前登录</span>' :
-        '<span class="uacts"><button class="link-btn" data-admin-reset="' + esc(u.username) + '">重置密码</button>' +
-        '<button class="link-btn" data-admin-del="' + esc(u.username) + '">删除</button></span>';
-      return '<div class="admin-user-row"><span class="uname">' + esc(u.username) + '</span>' +
-        '<span class="udisplay">' + esc(u.display_name || '') + '</span>' +
-        '<span class="urole">' + (u.role === 'admin' ? '管理员' : '成员') + '</span>' + acts + '</div>';
-    }).join('') || '<div class="collab-empty">还没有账号</div>';
-    const auditRows = (auditData.entries || []).slice().reverse().map((ev) => {
-      const d = ev.detail && typeof ev.detail === 'object' ? JSON.stringify(ev.detail) : '';
-      return '<div class="audit-row"><span class="atime">' + esc((ev.time || '').slice(5)) + '</span>' +
-        '<span class="auser">' + esc(ev.user || '—') + '</span><span>' + esc(ev.action || '') +
-        (d ? ' · ' + esc(d.slice(0, 120)) : '') + '</span></div>';
-    }).join('') || '<div class="collab-empty">暂无操作日志</div>';
-
-    openModal(
-      '<div class="modal-head"><div class="modal-title">账号管理 <span class="muted normal" style="font-size:11px">（仅运行本机的服务端可创建）</span></div>' +
-      '<button class="modal-x" data-close-modal title="关闭"><svg class="ic"><use href="#i-close"></use></svg></button></div>' +
-      '<div class="modal-body">' +
-      '<p class="hint" style="margin:0 0 10px">账号保存在启动目录的 <code>.html-ppt-editor/users.json</code>（密码为 PBKDF2 哈希）；<b>远程端只能登录，不能在网页里创建账号</b>。</p>' +
-      '<div class="admin-list">' + rows + '</div>' +
-      '<div class="ins-sec-title" style="margin-top:14px">创建新账号</div>' +
-      '<form id="adminCreateForm" class="admin-create" autocomplete="off">' +
-        '<label>用户名<input id="adminNewUser" type="text" maxlength="32" required placeholder="2–32 个字符"></label>' +
-        '<label>显示名称<input id="adminNewName" type="text" maxlength="40" placeholder="显示在批注 / 讨论里"></label>' +
-        '<label>密码（至少 4 位）<input id="adminNewPass" type="password" required></label>' +
-        '<label>角色<select id="adminNewRole"><option value="user">成员</option><option value="admin">管理员</option></select></label>' +
-        '<button type="submit" class="btn primary sm wide" style="height:32px">创建账号</button>' +
-      '</form>' +
-      '<div class="admin-audit"><div class="ins-sec-title">最近操作日志（.html-ppt-editor/audit.log）</div>' + auditRows + '</div>' +
-      '</div>' +
-      '<div class="modal-foot"><button class="btn ghost" data-close-modal>关闭</button></div>'
-    );
-    $('#adminCreateForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const payload = {
-        username: $('#adminNewUser').value.trim(),
-        display_name: $('#adminNewName').value.trim(),
-        password: $('#adminNewPass').value,
-        role: $('#adminNewRole').value,
-      };
-      try {
-        await api('/api/admin/users', { method: 'POST', body: payload });
-        toast('已创建账号：' + payload.username, 'success');
-        await showAdminUsersModal();
-      } catch (err) { toast('创建失败：' + err.message, 'error'); }
-    });
-    $$('#modalBox [data-admin-del]').forEach((b) => b.addEventListener('click', async () => {
-      const uname = b.dataset.adminDel;
-      if (!confirm('确定删除账号 ' + uname + ' 吗？')) return;
-      try {
-        await api('/api/admin/users/delete', { method: 'POST', body: { username: uname } });
-        toast('已删除账号：' + uname, 'success');
-        await showAdminUsersModal();
-      } catch (err) { toast('删除失败：' + err.message, 'error'); }
-    }));
-    $$('#modalBox [data-admin-reset]').forEach((b) => b.addEventListener('click', async () => {
-      const uname = b.dataset.adminReset;
-      const pw = prompt('给 ' + uname + ' 设置新密码（至少 4 位）：');
-      if (!pw) return;
-      try {
-        await api('/api/admin/users/password', { method: 'POST', body: { username: uname, password: pw } });
-        toast('已重置 ' + uname + ' 的密码', 'success');
-      } catch (err) { toast('重置失败：' + err.message, 'error'); }
-    }));
-  }
-
   function showLoginError(msg, pane) {
     const el = $(pane === 'setup' ? '#setupError' : '#loginError');
     if (!el) return;
@@ -3208,17 +3028,16 @@
     S.user = null;
     updateUserChrome();
     showView('login');
-    // 尚无账号时：只有本机（运行编辑器的电脑）才显示“首次创建管理员”表单；远程端只提示
-    const mustSetup = !!st.needsSetup && !!st.isLocal;
+    // 还没有账号：编辑网页不提供建号（账号只能在服务端管理台创建），只显示提示 + 管理台入口
+    const mustSetup = !!st.needsSetup;
     $('#loginPane').classList.toggle('hidden', mustSetup);
     $('#setupPane').classList.toggle('hidden', !mustSetup);
-    $('#loginNoAccount').classList.toggle('hidden', !(st.needsSetup && !st.isLocal));
+    $('#loginNoAccount').classList.add('hidden');
     showLoginError('', 'login');
     showLoginError('', 'setup');
-    setTimeout(() => {
-      const target = mustSetup ? $('#setupUser') : $('#loginUser');
-      if (target) target.focus();
-    }, 30);
+    if (!mustSetup) {
+      setTimeout(() => { const target = $('#loginUser'); if (target) target.focus(); }, 30);
+    }
   }
 
   async function startApp() {

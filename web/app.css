@@ -636,6 +636,15 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 /* ============================================================
    登录 / 协作（账号管理 · 讨论区 · 批注备注）
    ============================================================ */
+.root-display {
+  font-size: 12px; line-height: 1.55; color: #3f434a; font-family: var(--mono, ui-monospace, monospace);
+  background: #f7f5f1; border: 1px solid #ece7df; border-radius: 7px; padding: 8px 10px;
+  word-break: break-all; min-height: 34px;
+}
+.admin-console-link { color: #b3533e; font-weight: 700; text-decoration: none; margin-left: 4px; }
+.admin-console-link:hover { text-decoration: underline; }
+.tb-link.admin-console-link { color: #e8b07a; font-weight: 600; margin: 0; }
+.tb-link.admin-console-link:hover { color: #fff; }
 .login-view {
   min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 28px;
   background:

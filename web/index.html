@@ -79,16 +79,11 @@
     </div>
 
     <div id="setupPane" class="hidden">
-      <h1 class="login-title">首次使用 · 创建管理员账号</h1>
-      <p class="login-sub">账号只能在运行本编辑器的电脑上（本机页面）创建，保存在启动目录的 <code>.html-ppt-editor</code>。远程端不能创建账号。</p>
-      <form id="setupForm" class="login-form" autocomplete="off">
-        <label>用户名<input id="setupUser" type="text" spellcheck="false" maxlength="32" placeholder="例如 admin 或 张三" required></label>
-        <label>显示名称（可选）<input id="setupName" type="text" maxlength="40" placeholder="显示在批注 / 讨论里"></label>
-        <label>密码（至少 4 位）<input id="setupPass" type="password" autocomplete="new-password" required></label>
-        <label>再输一次密码<input id="setupPass2" type="password" autocomplete="new-password" required></label>
-        <div class="login-error hidden" id="setupError"></div>
-        <button type="submit" class="btn primary login-btn">创建管理员并登录</button>
-      </form>
+      <h1 class="login-title">还没有账号</h1>
+      <p class="login-sub">账号只能由运行本机的「服务端管理台」创建。请在本机浏览器打开管理台，先创建管理员账号与演示目录。</p>
+      <a class="btn primary login-btn" href="/admin" style="display:flex;align-items:center;justify-content:center;text-decoration:none">打开服务端管理台</a>
+      <div id="setupError" class="login-error hidden" style="margin-top:10px"></div>
+      <p class="login-sub" style="margin-top:14px">如果这是远程窗口：请让管理员在运行编辑器的电脑上打开服务端管理台完成初始化，之后你才能用账号登录。</p>
     </div>
   </div>
 </section>
@@ -118,17 +113,12 @@
         <p>自动扫描目录里的多文件工程、单文件离线版与单页 HTML。打开即可像用 WPS 演示一样改文字、调样式、排顺序、一键放映。</p>
       </div>
       <div class="root-card">
-        <div class="root-card-label"><svg class="ic"><use href="#i-folder"></use></svg>当前扫描目录 · 也可以直接输入路径</div>
-        <div class="root-path-row">
-          <input id="rootPathInput" class="root-input" type="text" spellcheck="false" autocomplete="off"
-                 placeholder="输入或粘贴目录 / .html 文件路径，回车打开…" title="输入目录或 .html 文件路径，按回车或点「打开」">
-          <button class="btn primary" id="btnApplyRoot" type="button">打开</button>
-        </div>
+        <div class="root-card-label"><svg class="ic"><use href="#i-folder"></use></svg>当前演示目录 · 由服务端管理员设置</div>
+        <div class="root-display" id="rootDisplay">—</div>
         <div class="root-card-actions">
-          <button class="btn ghost" id="btnPickRoot"><svg class="ic"><use href="#i-folder"></use></svg>浏览文件夹…</button>
           <button class="btn ghost" id="btnRefreshDecks"><svg class="ic"><use href="#i-refresh"></use></svg>重新扫描</button>
         </div>
-        <div class="root-card-hint">出于安全考虑，网页端只允许访问「启动时指定目录」内的内容：可输入它的子目录或 .html 文件路径，超出范围会被拒绝。要换到其他目录，请重新启动并输入新路径。</div>
+        <div class="root-card-hint">网页端不提供目录选择。需要添加 / 切换演示目录，请在运行本机的「服务端管理台」中操作。<a class="admin-console-link" href="/admin" target="_blank" rel="noopener" hidden>打开服务端管理台 ↗</a></div>
       </div>
     </div>
 
@@ -146,8 +136,8 @@
     <div id="deckEmpty" class="picker-empty hidden">
       <div class="empty-art"><svg class="ic"><use href="#i-folder"></use></svg></div>
       <h2>这个目录里还没有找到 HTML 演示</h2>
-      <p>换一个目录，或把 HTML 演示放到当前目录后点击「重新扫描」。</p>
-      <button class="btn primary" id="btnPickRootEmpty">选择其他目录</button>
+      <p>请让管理员在「服务端管理台」中添加 / 切换演示目录，或把 HTML 演示放到当前目录后点击「重新扫描」。</p>
+      <button class="btn ghost" id="btnRefreshDecksEmpty"><svg class="ic"><use href="#i-refresh"></use></svg>重新扫描</button>
     </div>
 
     <div class="picker-tips">
@@ -191,7 +181,7 @@
     </div>
     <div class="tb-right">
       <span class="user-chip" id="userChip" title="当前登录账号"></span>
-      <button class="tb-link" id="btnAdminUsers" title="账号管理（仅本机管理员）" hidden>账号管理</button>
+      <a class="tb-link admin-console-link" href="/admin" target="_blank" rel="noopener" title="服务端管理台（仅本机管理员）" hidden>管理台 ↗</a>
       <button class="tb-link" id="btnLogout" title="退出登录">退出</button>
       <button class="tb-icon-btn" id="btnBackups" title="历史备份与恢复"><svg class="ic"><use href="#i-history"></use></svg></button>
       <button class="tb-icon-btn" id="btnHelp" title="快捷键与使用帮助"><svg class="ic"><use href="#i-help"></use></svg></button>
