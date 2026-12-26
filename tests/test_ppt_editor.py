@@ -449,6 +449,82 @@ class ServerTests(TempFixture):
         args2 = U.build_restart_args(self.server.state, 8765, True)
         self.assertNotIn("--no-browser", args2)
 
+    def test_path_scope_limited_to_startup_root(self):
+        outside = self.root.parent / "outside_scope"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("TOP SECRET", encoding="utf-8")
+        (self.root / "sub").mkdir()
+        (self.root / "sub" / "x.txt").write_text("x", encoding="utf-8")
+
+        # bootstrap 暴露 allowedRoot（启动目录）
+        status, body, _ = self._get("/api/bootstrap")
+        boot = json.loads(body)
+        token = boot["token"]
+        self.assertEqual(boot["allowedRoot"], str(self.root.resolve()))
+
+        # 空 path 回到 allowedRoot（不再列出 Windows 驱动器 / 主目录）
+        status, body, _ = self._get("/api/listdirs?path=")
+        data = json.loads(body)
+        self.assertEqual(data["path"], str(self.root.resolve()))
+        self.assertEqual(data["allowedRoot"], str(self.root.resolve()))
+        self.assertFalse(data.get("drives"))
+        names = {d["name"] for d in data["dirs"]}
+        self.assertIn("deck-a", names)
+        self.assertIn("sub", names)
+
+        # 浏览 allowedRoot 内的子目录可以，parent 能回到 allowedRoot
+        status, body, _ = self._get("/api/listdirs?path=" + urllib.parse.quote(str(self.root / "sub")))
+        data = json.loads(body)
+        self.assertEqual(data["path"], str((self.root / "sub").resolve()))
+        self.assertEqual(data["parent"], str(self.root.resolve()))
+
+        # allowedRoot 的 parent 为空 —— 不能再向上越界
+        status, body, _ = self._get("/api/listdirs?path=" + urllib.parse.quote(str(self.root)))
+        self.assertEqual(json.loads(body)["parent"], "")
+
+        # 列出启动目录之外的路径 → 拒绝
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/listdirs?path=" + urllib.parse.quote(str(outside)))
+        self.assertEqual(ctx.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/listdirs?path=" + urllib.parse.quote(str(self.root / ".." / outside.name)))
+        self.assertEqual(ctx.exception.code, 400)
+
+        # 通过 /api/root 切到启动目录之外 → 拒绝，root 不变
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._post("/api/root", {"path": str(outside)}, token)
+        self.assertEqual(ctx.exception.code, 400)
+        self.assertEqual(self.server.state.root, self.root.resolve())
+        self.assertEqual(self.server.state.allowed_root, self.root.resolve())
+
+        # 切到 allowedRoot 内的子目录可以；allowed_root 保持不变
+        status, data = self._post("/api/root", {"path": "sub"}, token)
+        self.assertEqual(data["root"], str((self.root / "sub").resolve()))
+        self.assertEqual(data["allowedRoot"], str(self.root.resolve()))
+        # 在子目录为 root 时，依然不能越出 allowedRoot（例如试图 ../.. 或绝对的外部路径）
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._post("/api/root", {"path": str(outside)}, token)
+        self.assertEqual(ctx.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/listdirs?path=" + urllib.parse.quote(str(outside)))
+        self.assertEqual(ctx.exception.code, 400)
+        # allowedRoot 自身仍可作为浏览起点
+        status, body, _ = self._get("/api/listdirs?path=" + urllib.parse.quote(str(self.root)))
+        self.assertEqual(json.loads(body)["path"], str(self.root.resolve()))
+        # 回到启动目录仍然允许
+        status, data = self._post("/api/root", {"path": str(self.root)}, token)
+        self.assertEqual(data["root"], str(self.root.resolve()))
+
+        # /raw 不能穿越到启动目录之外（原来已有越界校验，这里再确认）
+        raw_path = "/raw/..%2Foutside_scope%2Fsecret.txt"
+        try:
+            status, body, _ = self._get(raw_path)
+            leaked = b"TOP SECRET" in body
+        except urllib.error.HTTPError as exc:
+            leaked = False
+            self.assertIn(exc.code, (400, 403, 404))
+        self.assertFalse(leaked)
+
     def test_root_switch_and_listdirs(self):
         status, body, _ = self._get("/api/listdirs?path=" + urllib.parse.quote(str(self.root)))
         data = json.loads(body)

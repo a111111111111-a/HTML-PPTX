@@ -67,6 +67,9 @@ def _quote_path(rel: str) -> str:
 class AppState:
     def __init__(self, root: Path, token: str):
         self.root = Path(root).resolve()
+        # 安全边界：网页端只能访问启动时指定目录以内的内容。
+        # root 可以在网页里切到 allowed_root 内的子目录，但不能超出 allowed_root。
+        self.allowed_root = self.root
         self.token = token
         self.lock = threading.RLock()
         # 启动时通过磁盘路径直接指定某份 HTML 时，网页会跳过选择页自动打开它
@@ -88,6 +91,12 @@ class AppState:
         p = p.resolve()
         if not p.is_dir():
             raise decklib.DeckError(f"目录不存在：{path}")
+        # 不允许通过网页里的路径输入 / 目录选择器跑到启动目录之外
+        if not decklib._is_under(p, self.allowed_root):
+            raise decklib.DeckError(
+                "为保护本机文件，网页端只能访问启动时指定目录内的内容；"
+                "要访问其他目录请重新启动程序并在启动时输入该路径"
+            )
         with self.lock:
             self.root = p
             self.initial_deck = None
@@ -124,6 +133,7 @@ def _bootstrap_payload(state: AppState) -> dict:
         "sep": os.sep,
         "home": str(Path.home()),
         "initialDeck": state.initial_deck,
+        "allowedRoot": str(state.allowed_root),
     }
 
 
@@ -141,33 +151,34 @@ def _inject_preview_html(html: str, base_url: str, shared_css: str = "") -> str:
     return injection + html
 
 
-def _list_dirs(path_str: str) -> dict:
-    """列出目录的子文件夹（用于界面里的目录选择器）。path 为空 → Windows 驱动器列表。"""
-    if not path_str:
-        drives = []
-        if os.name == "nt":
-            for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-                candidate = f"{letter}:\\"
-                if os.path.isdir(candidate):
-                    drives.append({"name": candidate, "path": candidate})
-        if not drives:
-            p = Path.home()
-            return {
-                "path": str(p),
-                "parent": str(p.parent) if p.parent != p else "",
-                "dirs": [{"name": d.name, "path": str(d)} for d in sorted(p.iterdir()) if d.is_dir()],
-            }
-        return {"path": "", "parent": "", "dirs": drives, "drives": True}
+def _list_dirs(path_str: str, allowed_root: Path | None = None) -> dict:
+    """列出目录的子文件夹（界面里的目录选择器）。
 
-    p = Path(path_str).expanduser()
-    try:
-        if p.is_file():
-            p = p.parent
-        p = p.resolve()
-    except OSError as exc:
-        raise decklib.DeckError(f"无法访问目录：{path_str}") from exc
-    if not p.is_dir():
-        raise decklib.DeckError(f"目录不存在：{path_str}")
+    安全边界：只允许浏览 ``allowed_root``（启动时指定的目录）及其子目录。
+    ``path`` 为空时回到 allowed_root，不暴露驱动器 / 主目录 / 其他路径；
+    上级目录最多只能回到 allowed_root，不会越过它。
+    """
+    allowed = (Path(allowed_root).expanduser() if allowed_root else Path.cwd()).resolve()
+    if not path_str:
+        p = allowed
+    else:
+        p = Path(path_str).expanduser()
+        if not p.is_absolute():
+            p = allowed / p
+        try:
+            if p.is_file():
+                p = p.parent
+            p = p.resolve()
+        except OSError as exc:
+            raise decklib.DeckError(f"无法访问目录：{path_str}") from exc
+        if not p.is_dir():
+            raise decklib.DeckError(f"目录不存在：{path_str}")
+        if not decklib._is_under(p, allowed):
+            raise decklib.DeckError(
+                "为保护本机文件，网页端只能访问启动时指定目录内的内容；"
+                "要访问其他目录请重新启动程序并在启动时输入该路径"
+            )
+
     dirs = []
     try:
         for child in sorted(p.iterdir(), key=lambda c: c.name.lower()):
@@ -175,17 +186,24 @@ def _list_dirs(path_str: str) -> dict:
                 if child.is_dir() and not child.name.startswith(".") and child.name not in (
                     "node_modules", "__pycache__", decklib.BACKUP_DIRNAME
                 ):
-                    dirs.append({"name": child.name, "path": str(child)})
+                    # 过滤掉指向 allowed_root 之外的符号链接 / 联接
+                    if decklib._is_under(child, allowed):
+                        dirs.append({"name": child.name, "path": str(child)})
             except OSError:
                 continue
     except OSError as exc:
         raise decklib.DeckError(f"无法读取目录：{path_str}") from exc
-    parent = "" if p.parent == p else str(p.parent)
+
+    parent = ""
+    if p != allowed:
+        pp = p.parent
+        if decklib._is_under(pp, allowed):
+            parent = str(pp)
     return {
         "path": str(p),
         "parent": parent,
         "dirs": dirs,
-        "drives": os.name == "nt" and p.parent == p,
+        "allowedRoot": str(allowed),
     }
 
 
@@ -324,7 +342,8 @@ class Handler(BaseHTTPRequestHandler):
                 ),
             })
         if path == "/api/listdirs":
-            return self._send_json(_list_dirs((query.get("path") or [""])[0]))
+            # 目录浏览只允许在启动时指定的目录（allowed_root）以内
+            return self._send_json(_list_dirs((query.get("path") or [""])[0], state.allowed_root))
         if path == "/api/backups":
             deck_id = (query.get("id") or [""])[0]
             with state.lock:

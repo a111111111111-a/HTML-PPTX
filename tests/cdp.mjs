@@ -1,5 +1,5 @@
 // 极简 Chrome DevTools Protocol 客户端（无第三方依赖，Node 24 自带 WebSocket/fetch）
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -231,8 +231,15 @@ export class Edge {
 
   async close() {
     try { this.ws?.close(); } catch { /* ignore */ }
-    try { this.proc?.kill(); } catch { /* ignore */ }
-    await sleep(300);
+    try {
+      if (this.proc && process.platform === 'win32') {
+        // Windows：必须杀整棵进程树，否则残留的 renderer 会占用调试端口 / 用户数据目录
+        spawnSync('taskkill', ['/PID', String(this.proc.pid), '/T', '/F'], { stdio: 'ignore' });
+      } else {
+        this.proc?.kill();
+      }
+    } catch { /* ignore */ }
+    await sleep(400);
     try { fs.rmSync(this.userDataDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }

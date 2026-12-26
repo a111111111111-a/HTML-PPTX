@@ -51,7 +51,8 @@ python html_ppt_editor.py
 - **直接回车** = 扫描当前目录；可输入 / 粘贴任意目录路径（前后带引号也行，`~`、`%USERPROFILE%` 等会展开）；
 - 也可以直接输入某个 **`.html` 文件**（如 `…\deck-3k\index.html`）：会扫描它所在目录，并**在网页里直接打开这份演示**；
 - 输入错误会重新提示，输入 `q` 退出；
-- 进入网页后仍可以随时改路径：主页「当前扫描目录」下方的**路径输入框**，输入目录或 `.html` 文件路径后按回车 / 点「打开」即可（还保留「浏览文件夹…」目录选择器）；
+- 进入网页后仍可以改路径，但**范围仅限启动时指定的目录以内**：主页「当前扫描目录」下方的**路径输入框**，可输入该目录的子目录或其中的 `.html` 文件路径（还保留「浏览文件夹…」目录选择器，也只能浏览这个范围）；超出范围会被拒绝。要换到其他/更上层目录，请重新启动程序并在启动时输入新路径；
+- 启动时输入的路径就是**安全边界（allowedRoot）**：之后的网页目录选择 / 路径输入 / 文件读取都不能越出这个目录；
 - 也可以跳过提示，直接在命令行给参数：
 
 ```powershell
@@ -216,6 +217,8 @@ HTML PPT 的页内常常有脚本（倒计时、白板画板、翻牌、视频�
 
 - **只监听本机** `127.0.0.1`；所有 POST（保存、切换目录、恢复备份）都需要页面启动时下发的随机 `X-Editor-Token`。
 - **路径限制**：`/raw/`、`/api/save` 等接口按解析后的真实路径校验，必须落在当前扫描目录 / `slides` 目录内，拒绝 `..` 逃逸。
+- **网页端目录边界（allowedRoot）**：启动时指定的目录是网页端可访问的最大范围，`/api/listdirs` 只能列出这个目录及其子目录（不再列出 Windows 驱动器 / 主目录；`parent` 最多回到 allowedRoot），`/api/root` 只能把扫描根切换到 allowedRoot 内的子目录，`/raw/` 也只能读 allowedRoot 内的文件。符号链接 / 联接按真实解析后的路径校验，指向 allowedRoot 之外的会被过滤 / 拒绝。想访问其他目录只能重新启动并在启动时输入该路径。
+- `GET /api/bootstrap` 会返回 `allowedRoot`（启动目录）与当前 `root`；界面里的目录选择器 / 路径输入据此限制范围。
 - **每次保存前自动备份**被覆盖的文件到：
   `<扫描目录>/.ppt-editor-backups/<YYYYMMDD-HHMMSS>/…`（保留相对目录结构，最近 24 份）。
 - **原子写**：同目录临时文件 + `os.replace`，避免写一半的 HTML。
@@ -263,7 +266,7 @@ web/
   app.js                      编辑器全部前端逻辑（原生 JS，无构建步骤）
   vendor/vanilla-tilt.min.js  内置 Vanilla-Tilt 1.8.1（MIT），供「特效」内联注入
 tests/
-  test_ppt_editor.py          41 个 unittest 测试（解析 / 发现 / 保存 / 备份 / HTTP API / 启动路径 / 自动更新 / 参考结构）
+  test_ppt_editor.py          42 个 unittest 测试（解析 / 发现 / 保存 / 备份 / HTTP API / 启动路径 / 自动更新 / 目录边界 / 参考结构）
   cdp.mjs                     Chrome DevTools Protocol 极简客户端（Node 24 内置 WebSocket）
   sandbox.mjs                 从参考目录复制 E2E 沙盒（tests/_e2e_root，自动生成，不随仓库提交）
   e2e_smoke.mjs               冒烟：主页 → 打开 deck-3k → 截图
@@ -272,6 +275,7 @@ tests/
   e2e_backup.mjs              保存备份 → 历史弹窗 → 恢复
   e2e_effects.mjs             主页路径输入（目录 / .html）→ 特效：Vanilla-Tilt / Liquid Glass / 自定义注入
   e2e_activity.mjs            编辑 → /api/update.clientDirty=true → 保存 → false（自动更新等待保存用）
+  e2e_scope.mjs               目录边界：启动目录之外的路径被拒绝，目录选择器不能越出 allowedRoot
 启动HTML演示编辑器.bat         Windows 双击启动（启动提示输入路径）
 ```
 
@@ -285,7 +289,7 @@ tests/
 | GET | `/api/deck?id=…` | 读取整份文稿（含每页 HTML、共享 CSS、`baseUrl`/`shellUrl`） |
 | POST | `/api/save` | 保存 `{id, slides:[{label, html, file}]}` |
 | GET | `/api/slide-preview?id=…&index=…` | 单页独立预览文档（供卡片缩略图等） |
-| GET | `/api/listdirs?path=…` | 目录选择器 |
+| GET | `/api/listdirs?path=…` | 目录选择器（只允许 allowedRoot 及其子目录） |
 | POST | `/api/root` | 切换扫描目录（也支持传 `.html` 文件路径：定位到其所在目录并设置 `initialDeck`） |
 | GET | `/api/backups?id=…` | 历史备份列表 |
 | POST | `/api/backup/restore` | 恢复某个备份 |
@@ -297,7 +301,7 @@ tests/
 
 ## 测试
 
-### 单元 / 集成测试（41 个）
+### 单元 / 集成测试（42 个）
 
 ```powershell
 python -m unittest discover -s tests -v
@@ -319,12 +323,13 @@ node tests/e2e_design_demo.mjs    # 宽松 manifest 设计稿编辑保存
 node tests/e2e_backup.mjs         # 保存备份 → 历史恢复 → 自动备份
 node tests/e2e_effects.mjs        # 13/13：网页输入目录 / .html 路径 → 特效选项卡 → Tilt / Glass / 自定义注入
 node tests/e2e_activity.mjs       # 编辑后 clientDirty=true → 保存后 false（自动更新重启前的等待依据）
+node tests/e2e_scope.mjs          # 目录边界 UI：输入启动目录外路径被拒绝；目录选择器不能越出 allowedRoot
 node tests/e2e_smoke.mjs          # 截图（docs/screenshots）
 ```
 
 也可以在另一个目录运行（用 `EDITOR_URL` 指向服务）：`EDITOR_URL=http://127.0.0.1:8765/ node tests/e2e_interact.mjs`。
 
-**本次开发实际结果**：`Ran 41 tests … OK`；`e2e_interact` 47/47、`e2e_design_demo` 全部通过、`e2e_backup` 6/6、`e2e_effects` 13/13；启动提示已用真实管道输入验证（输入 `.html` 文件路径 → `initialDeck` 正确）；自动更新用「旧 0.1.0 + 假 GitHub 0.1.1」真实 exe 模拟验证通过（含未保存暂缓 / 保存后重启 / 继承路径 / 覆盖后 SHA-256 一致）。
+**本次开发实际结果**：`Ran 42 tests … OK`；`e2e_interact` 47/47、`e2e_design_demo` 全部通过、`e2e_backup` 6/6、`e2e_effects` 13/13；启动提示已用真实管道输入验证（输入 `.html` 文件路径 → `initialDeck` 正确）；自动更新用「旧 0.1.0 + 假 GitHub 0.1.1」真实 exe 模拟验证通过（含未保存暂缓 / 保存后重启 / 继承路径 / 覆盖后 SHA-256 一致）；目录边界（allowedRoot）有专门单测：只能浏览/切换到启动目录内的子目录，访问外部目录被 400 拒绝。
 
 ---
 
