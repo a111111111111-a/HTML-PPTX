@@ -1,14 +1,16 @@
 // 验证：浏览器编辑后 /api/update.clientDirty=true，保存后变回 false（自动更新靠此避免丢改动）
 import { Edge, sleep } from './cdp.mjs';
+import { ensureLogin } from './sandbox.mjs';
 
 const BASE = 'http://127.0.0.1:8765/';
-const getUpdate = async () => (await fetch(BASE + 'api/update')).json();
+const getUpdate = async () => JSON.parse(await edge.eval("fetch('/api/update').then(r => r.text())"));
 let fail = 0;
 const check = (name, cond, extra) => { console.log((cond ? 'PASS  ' : 'FAIL  ') + name + (extra !== undefined ? '  -> ' + JSON.stringify(extra) : '')); if (!cond) fail++; };
 
 const edge = await new Edge({ port: 9344 }).launch();
 try {
   await edge.goto(BASE);
+  await ensureLogin(edge, BASE);
   await edge.waitFor('document.querySelectorAll(".deck-card").length > 0');
   await edge.eval('document.querySelector(".deck-card[data-id=\\"deck-3k\\"]").click()');
   await edge.waitFor('!document.querySelector("#editorView").classList.contains("hidden")');

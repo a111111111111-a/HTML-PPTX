@@ -52,6 +52,8 @@
   const S = {
     token: '', root: '', rootName: '', version: '',
     initialDeck: '',
+    user: null, canManageUsers: false, isLocal: false,
+    collab: { discussions: [], annotations: [] }, collabDeck: null,
     decks: [],
     deck: null, current: 0,
     scale: 1, fitScale: 1, zoomMode: 'fit', zoom: 1,
@@ -155,6 +157,10 @@
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (err) { /* ignore */ }
     if (!res.ok) {
+      if (res.status === 401 && path.indexOf('/api/auth/') !== 0) {
+        // 登录过期 / 被管理员删除账号 → 回到登录页
+        setTimeout(() => { location.reload(); }, 500);
+      }
       throw new Error((data && data.error) || ('请求失败（HTTP ' + res.status + '）'));
     }
     return data;
@@ -208,6 +214,19 @@
   function showView(name) {
     $('#pickerView').classList.toggle('hidden', name !== 'picker');
     $('#editorView').classList.toggle('hidden', name !== 'editor');
+    const lv = $('#loginView');
+    if (lv) lv.classList.toggle('hidden', name !== 'login');
+  }
+
+  function updateUserChrome() {
+    const chip = $('#userChip');
+    if (chip) {
+      const u = S.user;
+      chip.textContent = u ? ((u.display_name || u.username) + (u.role === 'admin' ? ' · 管理员' : '')) : '';
+      chip.title = u ? ('@' + u.username + ' · ' + (u.role === 'admin' ? '管理员' : '成员')) : '';
+    }
+    const adminBtn = $('#btnAdminUsers');
+    if (adminBtn) adminBtn.classList.toggle('hidden', !S.canManageUsers);
   }
 
   async function refreshBootstrap() {
@@ -218,6 +237,10 @@
     S.version = data.version;
     S.decks = data.decks || [];
     S.initialDeck = data.initialDeck || '';
+    S.user = data.user || S.user || null;
+    S.canManageUsers = !!data.canManageUsers;
+    S.isLocal = !!data.isLocal;
+    updateUserChrome();
     $('#versionChip').textContent = 'v' + S.version;
     renderPicker();
   }
@@ -355,6 +378,8 @@
     S.frameState = null;
     S.thumbPending.clear();
     S.lastClickEl = null; S.lastClickTime = 0;
+    S.collab = { discussions: [], annotations: [] };
+    S.collabDeck = null;
 
     $('#docName').textContent = S.deck.title || S.deck.name;
     $('#docName').title = S.deck.title || '';
@@ -372,6 +397,7 @@
     updateHistoryButtons();
     await loadSlide(S.current, { skipCommit: true });
     writeHash();
+    refreshCollab();
   }
 
   function closeDeckToPicker() {
@@ -383,6 +409,7 @@
     S.editing = null;
     S.frameState = null;
     S.history = []; S.future = [];
+    S.collab = { discussions: [], annotations: [] }; S.collabDeck = null;
     const frame = $('#slideFrame');
     frame.removeAttribute('srcdoc');
     frame.src = 'about:blank';
@@ -561,7 +588,8 @@
         S.frameState = { scripts: prepared.scripts, doctype: prepared.doctype, ready: true };
         showCanvasLoading(false);
         applyScale();
-        setRightTab('slide');
+        // 切页时保留「批注 / 讨论」标签页，方便连续查看；其它情况回到幻灯片面板
+        setRightTab((S.rightTab === 'notes' || S.rightTab === 'discuss') ? S.rightTab : 'slide');
         updateOverlay();
         refreshInspector();
         syncToolbarFromSelection();
@@ -1344,10 +1372,16 @@
   }
 
   function setRightTab(name) {
+    S.rightTab = name;
     $$('.rp-tab').forEach((b) => b.classList.toggle('active', b.dataset.rtab === name));
     $('#rpObj').classList.toggle('hidden', name !== 'obj');
     $('#rpSlide').classList.toggle('hidden', name !== 'slide');
+    const rn = $('#rpNotes'), rd = $('#rpDiscuss');
+    if (rn) rn.classList.toggle('hidden', name !== 'notes');
+    if (rd) rd.classList.toggle('hidden', name !== 'discuss');
     if (name === 'slide') populateSlidePanel();
+    if (name === 'notes') renderAnnotations();
+    if (name === 'discuss') renderDiscussions();
   }
 
   function setRibbonTab(name) {
@@ -2532,6 +2566,60 @@
     $('#btnHelp').addEventListener('click', openHelp);
     $('#btnBackups').addEventListener('click', openBackups);
 
+    // 登录 / 首次创建管理员 / 退出 / 账号管理
+    $('#loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const username = $('#loginUser').value.trim();
+      const password = $('#loginPass').value;
+      if (!username || !password) { showLoginError('请输入用户名和密码', 'login'); return; }
+      const btn = e.target.querySelector('button[type="submit"]');
+      if (btn) btn.disabled = true;
+      try {
+        await api('/api/auth/login', { method: 'POST', body: { username, password } });
+        $('#loginPass').value = '';
+        showLoginError('', 'login');
+        await authGate();
+      } catch (err) {
+        showLoginError(err.message, 'login');
+      } finally { if (btn) btn.disabled = false; }
+    });
+    $('#setupForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const username = $('#setupUser').value.trim();
+      const display_name = $('#setupName').value.trim();
+      const p1 = $('#setupPass').value, p2 = $('#setupPass2').value;
+      if (p1 !== p2) { showLoginError('两次输入的密码不一致', 'setup'); return; }
+      if (p1.length < 4) { showLoginError('密码至少需要 4 个字符', 'setup'); return; }
+      const btn = e.target.querySelector('button[type="submit"]');
+      if (btn) btn.disabled = true;
+      try {
+        await api('/api/auth/setup', { method: 'POST', body: { username, display_name, password: p1 } });
+        showLoginError('', 'setup');
+        await authGate();
+      } catch (err) {
+        showLoginError(err.message, 'setup');
+      } finally { if (btn) btn.disabled = false; }
+    });
+    $('#btnLogout').addEventListener('click', async () => {
+      if (S.dirty && !confirm('当前有未保存的修改，退出登录将丢失。仍要退出吗？')) return;
+      try { await api('/api/auth/logout', { method: 'POST', body: {} }); } catch (err) { /* ignore */ }
+      S.dirty = false;
+      location.reload();
+    });
+    $('#btnAdminUsers').addEventListener('click', () => { openAdminUsers(); });
+
+    // 批注 / 讨论区
+    $('#btnAddAnno').addEventListener('click', addAnnotationFromForm);
+    $('#btnPostDiscuss').addEventListener('click', postDiscussion);
+    $('#annoText').addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); addAnnotationFromForm(); }
+    });
+    $('#discussText').addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); postDiscussion(); }
+    });
+    $('#annoList').addEventListener('click', onAnnoListClick);
+    $('#discussList').addEventListener('click', onDiscussListClick);
+
     // 主页
     $('#btnPickRoot').addEventListener('click', () => openDirModal(S.root));
     $('#btnPickRootEmpty').addEventListener('click', () => openDirModal(S.root));
@@ -2868,13 +2956,272 @@
   // ---------------------------------------------------------
   // 初始化
   // ---------------------------------------------------------
-  async function boot() {
-    // 对象属性面板里的字体下拉框与功能区共用同一组选项
-    const srcSel = $('#fontFamily'), dstSel = $('#iFontFamily');
-    if (srcSel && dstSel && !dstSel.options.length) dstSel.innerHTML = srcSel.innerHTML;
-    bindChrome();
-    // 心跳：让本地服务知道浏览器还开着，以及当前有没有未保存修改（自动更新重启用）
-    setInterval(() => { if (S.deck) reportActivity(true); }, 20000);
+  // ---------------------------------------------------------
+  // 讨论区 / 批注 / 备注（协作数据独立存放，放映时不显示）
+  // ---------------------------------------------------------
+  function canDeleteCollab(item) {
+    if (!item || !S.user) return false;
+    return item.username === S.user.username || S.user.role === 'admin';
+  }
+
+  async function refreshCollab() {
+    if (!S.deck) {
+      S.collab = { discussions: [], annotations: [] };
+      S.collabDeck = null;
+      renderAnnotations();
+      renderDiscussions();
+      return;
+    }
+    const deckId = S.deck.id;
+    S.collabDeck = deckId;
+    try {
+      const data = await api('/api/collab?deck=' + encodeURIComponent(deckId));
+      if (!S.deck || S.deck.id !== deckId) return;
+      S.collab = { discussions: data.discussions || [], annotations: data.annotations || [] };
+    } catch (err) { return; }
+    renderAnnotations();
+    renderDiscussions();
+  }
+
+  function renderAnnotations() {
+    const box = $('#annoList');
+    if (!box) return;
+    const all = (S.collab && S.collab.annotations) || [];
+    const items = all.filter((a) => Number(a.slide) === S.current);
+    const cnt = $('#annoCount');
+    if (cnt) cnt.textContent = items.length ? ('本页 ' + items.length + ' 条') : '';
+    if (!S.deck) { box.innerHTML = '<div class="collab-empty">打开一份演示后可查看批注。</div>'; return; }
+    if (!items.length) {
+      box.innerHTML = '<div class="collab-empty">本页还没有批注 / 备注。<br>在上方写一条；批注可勾选“关联选中对象”，点击卡片底部锚点可定位。</div>';
+      return;
+    }
+    box.innerHTML = items.map((a) => {
+      const isNote = a.kind === 'note';
+      const deleted = canDeleteCollab(a) ? '<button class="anno-del" data-anno-del="' + esc(a.id) + '">删除</button>' : '';
+      let foot = '<span>' + (isNote ? '备注（放映不显示）' : '页面批注') + '</span>';
+      if (a.anchor && a.anchor.snippet) {
+        foot += '<button class="anno-anchor" data-anno-anchor="' + esc(a.id) + '" title="点击定位到批注关联的对象">↪ ' +
+          esc((a.anchor.tag || '') + ' · ' + a.anchor.snippet) + '</button>';
+      }
+      return '<div class="anno-card ' + (isNote ? 'kind-note' : 'kind-comment') + '">' +
+        '<div class="anno-head"><span class="anno-kind">' + (isNote ? '备注框' : '批注框') + '</span><b>' + esc(a.display_name || a.username) + '</b>' +
+        '<span class="anno-time">' + esc((a.time || '').slice(5, 16)) + '</span></div>' +
+        '<div class="anno-text">' + esc(a.text || '') + '</div>' +
+        '<div class="anno-foot">' + foot + deleted + '</div></div>';
+    }).join('');
+  }
+
+  function renderDiscussions() {
+    const box = $('#discussList');
+    if (!box) return;
+    const all = ((S.collab && S.collab.discussions) || []).slice().sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
+    if (!S.deck) { box.innerHTML = '<div class="collab-empty">打开一份演示后可查看讨论区。</div>'; return; }
+    if (!all.length) { box.innerHTML = '<div class="collab-empty">还没有人发言，来讨论一下这套演示的内容吧。</div>'; return; }
+    box.innerHTML = all.map((m) => {
+      const del = canDeleteCollab(m) ? '<button class="discuss-del" data-discuss-del="' + esc(m.id) + '">删除</button>' : '';
+      const slideBadge = (m.slide !== null && m.slide !== undefined) ? '<span class="discuss-slide">第 ' + (Number(m.slide) + 1) + ' 页</span>' : '';
+      return '<div class="discuss-card">' +
+        '<div class="discuss-head"><b>' + esc(m.display_name || m.username) + '</b>' + slideBadge +
+        '<span class="anno-time">' + esc((m.time || '').slice(5, 16)) + '</span></div>' +
+        '<div class="discuss-text">' + esc(m.text || '') + '</div>' +
+        '<div class="discuss-foot"><span>@' + esc(m.username) + '</span>' + del + '</div></div>';
+    }).join('');
+  }
+
+  async function addAnnotationFromForm() {
+    if (!S.deck) return;
+    const ta = $('#annoText');
+    const text = ta.value.trim();
+    if (!text) { toast('请先写批注 / 备注内容'); ta.focus(); return; }
+    const kindEl = document.querySelector('input[name="annoKind"]:checked');
+    const kind = kindEl ? kindEl.value : 'comment';
+    let anchor = null;
+    if (kind === 'comment' && $('#annoAnchor').checked && S.selected && S.selected.isConnected) {
+      const el = S.selected;
+      anchor = {
+        path: elementPath(el),
+        tag: el.tagName.toLowerCase(),
+        snippet: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+      };
+    }
+    try {
+      await api('/api/annotations', { method: 'POST', body: { deck: S.deck.id, slide: S.current, kind, text, anchor } });
+      ta.value = '';
+      await refreshCollab();
+      toast(kind === 'note' ? '已添加备注框（放映时不显示）' : '已添加批注框（放映时不显示）', 'success');
+    } catch (err) { toast('添加失败：' + err.message, 'error'); }
+  }
+
+  async function postDiscussion() {
+    if (!S.deck) return;
+    const ta = $('#discussText');
+    const text = ta.value.trim();
+    if (!text) { toast('请先写讨论内容'); ta.focus(); return; }
+    const slide = $('#discussCite').checked ? S.current : null;
+    try {
+      await api('/api/discussions', { method: 'POST', body: { deck: S.deck.id, text, slide } });
+      ta.value = '';
+      await refreshCollab();
+      toast('已发表到讨论区', 'success');
+    } catch (err) { toast('发表失败：' + err.message, 'error'); }
+  }
+
+  async function onAnnoListClick(e) {
+    const del = e.target.closest('[data-anno-del]');
+    if (del) {
+      if (!confirm('删除这条批注 / 备注？')) return;
+      try {
+        await api('/api/annotations/delete', { method: 'POST', body: { deck: S.deck.id, id: del.dataset.annoDel } });
+        await refreshCollab();
+        toast('已删除', 'success');
+      } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
+    const anc = e.target.closest('[data-anno-anchor]');
+    if (anc) {
+      const item = ((S.collab && S.collab.annotations) || []).find((x) => x.id === anc.dataset.annoAnchor);
+      const el = item && item.anchor && Array.isArray(item.anchor.path)
+        ? resolveElementPath(getFrameDoc(), item.anchor.path) : null;
+      if (el) { selectElement(el); toast('已定位到批注关联的对象'); }
+      else { toast('关联的对象已变化，无法定位'); }
+    }
+  }
+
+  async function onDiscussListClick(e) {
+    const del = e.target.closest('[data-discuss-del]');
+    if (!del) return;
+    if (!confirm('删除这条讨论？')) return;
+    try {
+      await api('/api/discussions/delete', { method: 'POST', body: { deck: S.deck.id, id: del.dataset.discussDel } });
+      await refreshCollab();
+      toast('已删除', 'success');
+    } catch (err) { toast(err.message, 'error'); }
+  }
+
+  // ---------------------------------------------------------
+  // 账号管理（仅运行本机的管理员；服务端会再校验）
+  // ---------------------------------------------------------
+  function openAdminUsers() {
+    if (!S.canManageUsers) { toast('账号只能在运行编辑器的电脑上，由本机管理员创建 / 管理', 'error'); return; }
+    showAdminUsersModal();
+  }
+
+  async function showAdminUsersModal() {
+    let data, auditData;
+    try {
+      data = await api('/api/admin/users');
+      auditData = await api('/api/audit?limit=30');
+    } catch (err) { toast('读取账号失败：' + err.message, 'error'); return; }
+    const users = data.users || [];
+    const rows = users.map((u) => {
+      const isSelf = u.username === (S.user && S.user.username);
+      const acts = isSelf ? '<span class="udisplay">当前登录</span>' :
+        '<span class="uacts"><button class="link-btn" data-admin-reset="' + esc(u.username) + '">重置密码</button>' +
+        '<button class="link-btn" data-admin-del="' + esc(u.username) + '">删除</button></span>';
+      return '<div class="admin-user-row"><span class="uname">' + esc(u.username) + '</span>' +
+        '<span class="udisplay">' + esc(u.display_name || '') + '</span>' +
+        '<span class="urole">' + (u.role === 'admin' ? '管理员' : '成员') + '</span>' + acts + '</div>';
+    }).join('') || '<div class="collab-empty">还没有账号</div>';
+    const auditRows = (auditData.entries || []).slice().reverse().map((ev) => {
+      const d = ev.detail && typeof ev.detail === 'object' ? JSON.stringify(ev.detail) : '';
+      return '<div class="audit-row"><span class="atime">' + esc((ev.time || '').slice(5)) + '</span>' +
+        '<span class="auser">' + esc(ev.user || '—') + '</span><span>' + esc(ev.action || '') +
+        (d ? ' · ' + esc(d.slice(0, 120)) : '') + '</span></div>';
+    }).join('') || '<div class="collab-empty">暂无操作日志</div>';
+
+    openModal(
+      '<div class="modal-head"><div class="modal-title">账号管理 <span class="muted normal" style="font-size:11px">（仅运行本机的服务端可创建）</span></div>' +
+      '<button class="modal-x" data-close-modal title="关闭"><svg class="ic"><use href="#i-close"></use></svg></button></div>' +
+      '<div class="modal-body">' +
+      '<p class="hint" style="margin:0 0 10px">账号保存在启动目录的 <code>.html-ppt-editor/users.json</code>（密码为 PBKDF2 哈希）；<b>远程端只能登录，不能在网页里创建账号</b>。</p>' +
+      '<div class="admin-list">' + rows + '</div>' +
+      '<div class="ins-sec-title" style="margin-top:14px">创建新账号</div>' +
+      '<form id="adminCreateForm" class="admin-create" autocomplete="off">' +
+        '<label>用户名<input id="adminNewUser" type="text" maxlength="32" required placeholder="2–32 个字符"></label>' +
+        '<label>显示名称<input id="adminNewName" type="text" maxlength="40" placeholder="显示在批注 / 讨论里"></label>' +
+        '<label>密码（至少 4 位）<input id="adminNewPass" type="password" required></label>' +
+        '<label>角色<select id="adminNewRole"><option value="user">成员</option><option value="admin">管理员</option></select></label>' +
+        '<button type="submit" class="btn primary sm wide" style="height:32px">创建账号</button>' +
+      '</form>' +
+      '<div class="admin-audit"><div class="ins-sec-title">最近操作日志（.html-ppt-editor/audit.log）</div>' + auditRows + '</div>' +
+      '</div>' +
+      '<div class="modal-foot"><button class="btn ghost" data-close-modal>关闭</button></div>'
+    );
+    $('#adminCreateForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {
+        username: $('#adminNewUser').value.trim(),
+        display_name: $('#adminNewName').value.trim(),
+        password: $('#adminNewPass').value,
+        role: $('#adminNewRole').value,
+      };
+      try {
+        await api('/api/admin/users', { method: 'POST', body: payload });
+        toast('已创建账号：' + payload.username, 'success');
+        await showAdminUsersModal();
+      } catch (err) { toast('创建失败：' + err.message, 'error'); }
+    });
+    $$('#modalBox [data-admin-del]').forEach((b) => b.addEventListener('click', async () => {
+      const uname = b.dataset.adminDel;
+      if (!confirm('确定删除账号 ' + uname + ' 吗？')) return;
+      try {
+        await api('/api/admin/users/delete', { method: 'POST', body: { username: uname } });
+        toast('已删除账号：' + uname, 'success');
+        await showAdminUsersModal();
+      } catch (err) { toast('删除失败：' + err.message, 'error'); }
+    }));
+    $$('#modalBox [data-admin-reset]').forEach((b) => b.addEventListener('click', async () => {
+      const uname = b.dataset.adminReset;
+      const pw = prompt('给 ' + uname + ' 设置新密码（至少 4 位）：');
+      if (!pw) return;
+      try {
+        await api('/api/admin/users/password', { method: 'POST', body: { username: uname, password: pw } });
+        toast('已重置 ' + uname + ' 的密码', 'success');
+      } catch (err) { toast('重置失败：' + err.message, 'error'); }
+    }));
+  }
+
+  function showLoginError(msg, pane) {
+    const el = $(pane === 'setup' ? '#setupError' : '#loginError');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.classList.toggle('hidden', !msg);
+  }
+
+  async function authGate() {
+    let st;
+    try {
+      st = await api('/api/auth/status');
+    } catch (err) {
+      showView('login');
+      showLoginError(err.message, 'login');
+      return;
+    }
+    S.isLocal = !!st.isLocal;
+    S.canManageUsers = !!st.canManageUsers;
+    if (st.authenticated) {
+      S.user = st.user;
+      updateUserChrome();
+      await startApp();
+      return;
+    }
+    S.user = null;
+    updateUserChrome();
+    showView('login');
+    // 尚无账号时：只有本机（运行编辑器的电脑）才显示“首次创建管理员”表单；远程端只提示
+    const mustSetup = !!st.needsSetup && !!st.isLocal;
+    $('#loginPane').classList.toggle('hidden', mustSetup);
+    $('#setupPane').classList.toggle('hidden', !mustSetup);
+    $('#loginNoAccount').classList.toggle('hidden', !(st.needsSetup && !st.isLocal));
+    showLoginError('', 'login');
+    showLoginError('', 'setup');
+    setTimeout(() => {
+      const target = mustSetup ? $('#setupUser') : $('#loginUser');
+      if (target) target.focus();
+    }, 30);
+  }
+
+  async function startApp() {
     try {
       await refreshBootstrap();
     } catch (err) {
@@ -2897,6 +3244,16 @@
       showView('picker');
       writeHash();
     }
+  }
+
+  async function boot() {
+    // 对象属性面板里的字体下拉框与功能区共用同一组选项
+    const srcSel = $('#fontFamily'), dstSel = $('#iFontFamily');
+    if (srcSel && dstSel && !dstSel.options.length) dstSel.innerHTML = srcSel.innerHTML;
+    bindChrome();
+    // 心跳：让本地服务知道浏览器还开着，以及当前有没有未保存修改（自动更新重启用）
+    setInterval(() => { if (S.deck) reportActivity(true); }, 20000);
+    await authGate();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

@@ -1,6 +1,6 @@
 // 验证目录边界（UI 层）：输入启动目录之外的路径被拒绝；目录选择器不能越出 allowedRoot
 import { Edge, sleep } from './cdp.mjs';
-import { ensureSandbox, SANDBOX } from './sandbox.mjs';
+import { ensureSandbox, ensureLogin, SANDBOX } from './sandbox.mjs';
 import path from 'node:path';
 
 ensureSandbox(true);
@@ -11,15 +11,16 @@ const check = (n, c, extra) => { console.log((c ? 'PASS  ' : 'FAIL  ') + n + (ex
 const edge = await new Edge({ port: 9345 }).launch();
 try {
   await edge.goto(BASE);
+  await ensureLogin(edge, BASE);
   await edge.waitFor('document.querySelectorAll(".deck-card").length > 0');
-  const before = await (await fetch(BASE + 'api/bootstrap')).json();
+  const before = await edge.eval("fetch('/api/bootstrap').then(r => r.json())");
   const outside = path.dirname(path.resolve(SANDBOX)); // 沙盒的上一级目录（启动目录之外，但确实存在）
   check('allowedRoot 等于启动目录（沙盒根）', before.allowedRoot === before.root, before.root);
 
   await edge.eval(`(() => { const i = document.querySelector('#rootPathInput'); i.value = ${JSON.stringify(outside)}; document.querySelector('#btnApplyRoot').click(); })()`);
   await sleep(900);
   const toastText = await edge.eval('Array.from(document.querySelectorAll(".toast")).map(t => t.textContent).join(" | ")');
-  const after = await (await fetch(BASE + 'api/bootstrap')).json();
+  const after = await edge.eval("fetch('/api/bootstrap').then(r => r.json())");
   check('输入启动目录之外的路径 → 提示拒绝', /只能访问启动时指定目录|只能访问.*启动/.test(toastText), toastText);
   check('root 保持不变（没有被切走）', after.root === before.root, after.root);
 

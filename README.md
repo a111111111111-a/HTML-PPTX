@@ -18,6 +18,7 @@
 - [快捷键](#快捷键)
 - [编辑与放映为什么可以兼得](#编辑与放映为什么可以兼得)
 - [数据安全与备份](#数据安全与备份)
+- [账号、讨论区与批注备注（0.1.1 起）](#账号讨论区与批注备注011-起)
 - [自动更新（Windows exe）](#自动更新windows-exe)
 - [项目结构](#项目结构)
 - [测试](#测试)
@@ -28,6 +29,8 @@
 ## 快速开始
 
 **环境要求**：Python 3.10+（Windows / macOS / Linux 均可），浏览器推荐 Edge / Chrome 120+。
+
+> **0.1.1 起需要登录**：首次使用会在本机页面显示「创建管理员账号」表单（账号只能在运行本机的服务端页面创建）；之后管理员可在标题栏「账号管理」里添加成员账号。详见 [账号、讨论区与批注备注](#账号讨论区与批注备注011-起)。
 
 ### 启动时输入路径
 
@@ -217,6 +220,7 @@ HTML PPT 的页内常常有脚本（倒计时、白板画板、翻牌、视频�
 
 - **只监听本机** `127.0.0.1`；所有 POST（保存、切换目录、恢复备份）都需要页面启动时下发的随机 `X-Editor-Token`。
 - **路径限制**：`/raw/`、`/api/save` 等接口按解析后的真实路径校验，必须落在当前扫描目录 / `slides` 目录内，拒绝 `..` 逃逸。
+- **登录保护**：除登录状态 / health / 静态页面外，所有 API 与 `/raw/` 都需要登录会话；账号与协作数据在 `.html-ppt-editor/`，建号 / 账号管理仅本机管理员可用。
 - **网页端目录边界（allowedRoot）**：启动时指定的目录是网页端可访问的最大范围，`/api/listdirs` 只能列出这个目录及其子目录（不再列出 Windows 驱动器 / 主目录；`parent` 最多回到 allowedRoot），`/api/root` 只能把扫描根切换到 allowedRoot 内的子目录，`/raw/` 也只能读 allowedRoot 内的文件。符号链接 / 联接按真实解析后的路径校验，指向 allowedRoot 之外的会被过滤 / 拒绝。想访问其他目录只能重新启动并在启动时输入该路径。
 - `GET /api/bootstrap` 会返回 `allowedRoot`（启动目录）与当前 `root`；界面里的目录选择器 / 路径输入据此限制范围。
 - **每次保存前自动备份**被覆盖的文件到：
@@ -225,6 +229,41 @@ HTML PPT 的页内常常有脚本（倒计时、白板画板、翻牌、视频�
 - **历史备份弹窗**：标题栏时钟图标 →「恢复此版本」；恢复前再把当前状态备份一份，所以恢复也可以反悔。
 - 有未保存修改时，返回主页、切换目录、关闭/刷新页面都会二次确认；标题栏和浏览器标签会提示未保存（`●`）。
 - 备份目录以 `.` 开头，不会被扫描器当成演示。
+
+---
+
+> **安全公告**：`0.1.0` 与 `0.1.0.test` 存在目录访问边界漏洞（网页路径选择可浏览启动目录之外的本机文件），已下架；请使用 `0.1.1` 及以上。详见 [SECURITY.md](SECURITY.md)。
+
+---
+
+## 账号、讨论区与批注备注（0.1.1 起）
+
+从 0.1.1 起，网页需要**登录**后使用；**账号只能在运行本机的服务端页面创建**。
+
+### 登录与账号
+
+- **首次使用**：本机浏览器打开页面 → 自动显示「首次使用 · 创建管理员账号」表单（用户名 / 显示名称 / 密码），创建后自动登录。
+- **账号管理**：本机管理员标题栏有「账号管理」按钮 → 查看账号列表、**创建新账号**（成员 / 管理员）、重置密码、删除账号，并查看最近操作日志。
+- **仅本机可建号**：`/api/auth/setup`、`/api/admin/*` 会校验请求来自本机回环且 `Host` 是 `localhost` / `127.0.0.1`；远程端（端口转发 / 隧道等）只能登录，不能创建 / 管理账号。
+- 密码使用 PBKDF2-HMAC-SHA256（20 万轮 + 随机盐）保存；登录会话是 `HttpOnly; SameSite=Strict` 的 Cookie，默认 30 天。
+- 数据保存在启动目录下的隐藏目录 `.html-ppt-editor/`：`users.json`（账号）、`sessions.json`（会话）、`audit.log`（操作日志）、`collab.json`（讨论 + 批注/备注）；不会被演示扫描器当成文稿。
+- 未登录时 `/api/*`（除 `/api/auth/status`、`/api/health`）与 `/raw/*` 都返回 `401`。
+
+### 操作日志（按账号记录修改）
+
+- 记录在 `<启动目录>/.html-ppt-editor/audit.log`，每行一条 JSON：`time / ts / user / action / detail`。
+- 覆盖：`save`（账号、deck、页数、页标签、客户端摘要 `summary`、备份名）、`discussion.add` / `discussion.delete`、`annotation.add` / `annotation.delete`、`backup.restore`、`root.switch`、`auth.login` / `auth.login.fail` / `auth.logout`、`admin.user.create` / `admin.user.password` / `admin.user.delete`。
+- 管理员「账号管理」底部显示最近 30 条；`GET /api/audit?limit=…`（本机管理员）可读取。
+
+### 讨论区
+
+- 编辑器右侧「讨论」标签页：当前文稿的讨论列表（所有登录账号可见），发表时可勾选「引用当前页」；自己的消息（或管理员）可以删除。
+
+### 批注框 / 备注框（WPS 风格，旁边显示，放映时不显示）
+
+- 编辑器右侧「批注」标签页：选择「批注框」或「备注框」，写内容后点「添加」（Ctrl+Enter 也行）。
+- 「批注框」可勾选「关联当前选中对象」；卡片底部显示锚点（标签 + 摘要），点击可重新选中该对象；对象已变化时会提示无法定位。
+- 批注 / 备注 / 讨论保存在独立的 `collab.json` 里，**不写进幻灯片 HTML**，因此**放映时不显示**，只在编辑器侧栏显示。
 
 ---
 
@@ -258,7 +297,8 @@ html_ppt_editor.py            入口（命令行）
 ppt_editor/
   __init__.py                 版本号
   decks.py                    文档发现 / 解析 / 保存 / 备份 / 恢复（纯逻辑，无 HTTP 依赖）
-  server.py                   本地 HTTP 服务 + JSON API + Range 静态文件 + 目录选择
+  server.py                   本地 HTTP 服务 + JSON API + Range 静态文件 + 目录选择 + 登录校验
+  collab.py                   账号 / 会话 / 操作日志 / 讨论区 / 批注与备注（.html-ppt-editor/）
   updater.py                  GitHub 自动更新：版本比较 / 下载校验 / 更新助手 / 重启交接
 web/
   index.html                  编辑器的 HTML 骨架（SVG 图标、功能区、面板、模态框）
@@ -266,7 +306,7 @@ web/
   app.js                      编辑器全部前端逻辑（原生 JS，无构建步骤）
   vendor/vanilla-tilt.min.js  内置 Vanilla-Tilt 1.8.1（MIT），供「特效」内联注入
 tests/
-  test_ppt_editor.py          42 个 unittest 测试（解析 / 发现 / 保存 / 备份 / HTTP API / 启动路径 / 自动更新 / 目录边界 / 参考结构）
+  test_ppt_editor.py          44 个 unittest 测试（解析 / 发现 / 保存 / 备份 / HTTP API / 启动路径 / 自动更新 / 目录边界 / 登录与协作 / 参考结构）
   cdp.mjs                     Chrome DevTools Protocol 极简客户端（Node 24 内置 WebSocket）
   sandbox.mjs                 从参考目录复制 E2E 沙盒（tests/_e2e_root，自动生成，不随仓库提交）
   e2e_smoke.mjs               冒烟：主页 → 打开 deck-3k → 截图
@@ -276,6 +316,8 @@ tests/
   e2e_effects.mjs             主页路径输入（目录 / .html）→ 特效：Vanilla-Tilt / Liquid Glass / 自定义注入
   e2e_activity.mjs            编辑 → /api/update.clientDirty=true → 保存 → false（自动更新等待保存用）
   e2e_scope.mjs               目录边界：启动目录之外的路径被拒绝，目录选择器不能越出 allowedRoot
+  e2e_collab.mjs              登录 / 首次建管理员 / 账号管理建号 / 批注备注 / 讨论区 / 操作日志
+SECURITY.md                   安全公告（0.1.0 / 0.1.0.test 下架说明）
 启动HTML演示编辑器.bat         Windows 双击启动（启动提示输入路径）
 ```
 
@@ -285,7 +327,14 @@ tests/
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/api/bootstrap` | token、扫描目录、文稿摘要列表、`initialDeck`（启动时直接指定的演示） |
+| GET | `/api/auth/status` | 登录状态（`authenticated` / `user` / `needsSetup` / `isLocal` / `canManageUsers`） |
+| POST | `/api/auth/login` · `/api/auth/setup` · `/api/auth/logout` | 登录 / 首次创建管理员（仅本机）/ 退出（Cookie 会话） |
+| GET/POST | `/api/admin/users` | 账号列表 / 创建账号（本机管理员）；`/api/admin/users/password`、`/api/admin/users/delete` 同理 |
+| GET | `/api/collab?deck=…` | 该文稿的讨论与批注 / 备注 |
+| POST | `/api/discussions` · `/api/discussions/delete` | 发表 / 删除讨论 |
+| POST | `/api/annotations` · `/api/annotations/delete` | 添加 / 删除批注框 · 备注框（可带 anchor） |
+| GET | `/api/audit?limit=…` | 操作日志（本机管理员） |
+| GET | `/api/bootstrap` | token、扫描目录、文稿摘要列表、`initialDeck`、当前 `user` 与权限 |
 | GET | `/api/deck?id=…` | 读取整份文稿（含每页 HTML、共享 CSS、`baseUrl`/`shellUrl`） |
 | POST | `/api/save` | 保存 `{id, slides:[{label, html, file}]}` |
 | GET | `/api/slide-preview?id=…&index=…` | 单页独立预览文档（供卡片缩略图等） |
@@ -301,7 +350,7 @@ tests/
 
 ## 测试
 
-### 单元 / 集成测试（42 个）
+### 单元 / 集成测试（44 个）
 
 ```powershell
 python -m unittest discover -s tests -v
@@ -324,12 +373,13 @@ node tests/e2e_backup.mjs         # 保存备份 → 历史恢复 → 自动备�
 node tests/e2e_effects.mjs        # 13/13：网页输入目录 / .html 路径 → 特效选项卡 → Tilt / Glass / 自定义注入
 node tests/e2e_activity.mjs       # 编辑后 clientDirty=true → 保存后 false（自动更新重启前的等待依据）
 node tests/e2e_scope.mjs          # 目录边界 UI：输入启动目录外路径被拒绝；目录选择器不能越出 allowedRoot
+node tests/e2e_collab.mjs         # 登录 / 首次建管理员 / 账号管理建号 / 批注备注 / 讨论区 / 操作日志
 node tests/e2e_smoke.mjs          # 截图（docs/screenshots）
 ```
 
 也可以在另一个目录运行（用 `EDITOR_URL` 指向服务）：`EDITOR_URL=http://127.0.0.1:8765/ node tests/e2e_interact.mjs`。
 
-**本次开发实际结果**：`Ran 42 tests … OK`；`e2e_interact` 47/47、`e2e_design_demo` 全部通过、`e2e_backup` 6/6、`e2e_effects` 13/13；启动提示已用真实管道输入验证（输入 `.html` 文件路径 → `initialDeck` 正确）；自动更新用「旧 0.1.0 + 假 GitHub 0.1.1」真实 exe 模拟验证通过（含未保存暂缓 / 保存后重启 / 继承路径 / 覆盖后 SHA-256 一致）；目录边界（allowedRoot）有专门单测：只能浏览/切换到启动目录内的子目录，访问外部目录被 400 拒绝。
+**本次开发实际结果**：`Ran 44 tests … OK`；`e2e_interact` 47/47、`e2e_design_demo` 全部通过、`e2e_backup` 6/6、`e2e_effects` 13/13、`e2e_scope` 5/5、`e2e_collab` 15/15（UI 建管理员 → 建号 alice → 批注/备注 → 讨论 → 保存 → `audit.log` 记录 → 批注不写进 HTML）；启动提示已用真实管道输入验证；自动更新用「旧 0.1.0 + 假 GitHub 0.1.1」真实 exe 模拟验证通过；目录边界（allowedRoot）单测 + E2E 均验证外部路径被拒。
 
 ---
 

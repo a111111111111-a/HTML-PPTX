@@ -1,6 +1,6 @@
 // 端到端：主页路径输入（目录 / .html）→ 特效选项卡 → Vanilla-Tilt → Liquid Glass → 自定义注入
 import { Edge, sleep } from './cdp.mjs';
-import { ensureSandbox, SANDBOX } from './sandbox.mjs';
+import { ensureSandbox, ensureLogin, SANDBOX } from './sandbox.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -29,6 +29,7 @@ const waitEditor = async () => {
 
 try {
   await edge.goto(BASE);
+  await ensureLogin(edge, BASE);
   await edge.waitFor('document.querySelectorAll(".deck-card").length > 0');
   const p0 = await edge.eval('({v: document.querySelector("#rootPathInput").value, n: document.querySelectorAll(".deck-card").length})');
   check('主页出现可编辑的路径输入框并回显当前目录', p0.n === 5 && p0.v.endsWith('_e2e_root'), p0);

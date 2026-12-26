@@ -1,6 +1,6 @@
 // 端到端：宽松 JS 清单（design-demos/dir-1，未加引号的 key）也能编辑并保存
 import { Edge, sleep } from './cdp.mjs';
-import { ensureSandbox } from './sandbox.mjs';
+import { ensureSandbox, ensureLogin } from './sandbox.mjs';
 import fs from 'node:fs';
 
 ensureSandbox(true);
@@ -16,6 +16,7 @@ function check(name, cond, extra) {
 const edge = await new Edge({ port: 9336 }).launch();
 try {
   await edge.goto(BASE);
+  await ensureLogin(edge, BASE);
   await edge.waitFor('document.querySelectorAll(".deck-card").length > 0');
   await edge.eval('document.querySelector(".deck-card[data-id=\\"design-demos/dir-1\\"]").click()');
   await edge.waitFor('!document.querySelector("#editorView").classList.contains("hidden")');

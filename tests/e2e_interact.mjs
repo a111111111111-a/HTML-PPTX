@@ -1,6 +1,6 @@
 // 端到端交互测试：选中 → 编辑文字 → 撤销重做 → 保存 → 样式 / 拖动 / 新增页 / 撤销 → 单文件版
 import { Edge, sleep } from './cdp.mjs';
-import { ensureSandbox } from './sandbox.mjs';
+import { ensureSandbox, ensureLogin } from './sandbox.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -54,6 +54,7 @@ const waitLoaded = async (expectH1) => {
 try {
   // ---------- 打开 deck-3k ----------
   await edge.goto(BASE);
+  await ensureLogin(edge, BASE);
   await edge.waitFor('document.querySelectorAll(".deck-card").length > 0');
   await edge.eval('document.querySelector(".deck-card[data-id=\\"deck-3k\\"]").click()');
   await edge.waitFor('!document.querySelector("#editorView").classList.contains("hidden")');

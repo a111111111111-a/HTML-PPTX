@@ -52,9 +52,51 @@
 </svg>
 
 <!-- ============================================================= -->
+<!-- 登录 / 首次创建管理员                                             -->
+<!-- ============================================================= -->
+<section id="loginView" class="login-view hidden">
+  <div class="login-card">
+    <div class="login-brand">
+      <div class="brand-mark"><span class="brand-mark-page"></span></div>
+      <div class="brand-text">
+        <div class="brand-name">HTML 演示编辑器</div>
+        <div class="brand-sub">WPS 风格 · 本地 HTML PPT 工作台</div>
+      </div>
+    </div>
+
+    <div id="loginPane">
+      <h1 class="login-title">登录</h1>
+      <p class="login-sub" id="loginSub">请使用在运行本机的服务端创建的账号登录。</p>
+      <form id="loginForm" class="login-form" autocomplete="off">
+        <label>用户名<input id="loginUser" type="text" spellcheck="false" autocomplete="username" required></label>
+        <label>密码<input id="loginPass" type="password" autocomplete="current-password" required></label>
+        <div class="login-error hidden" id="loginError"></div>
+        <button type="submit" class="btn primary login-btn">登录</button>
+      </form>
+      <div id="loginNoAccount" class="login-note hidden">
+        本机还没有账号：请到运行本编辑器的电脑上打开本页面，用“首次使用”表单创建管理员账号；<b>远程端不能创建账号</b>。
+      </div>
+    </div>
+
+    <div id="setupPane" class="hidden">
+      <h1 class="login-title">首次使用 · 创建管理员账号</h1>
+      <p class="login-sub">账号只能在运行本编辑器的电脑上（本机页面）创建，保存在启动目录的 <code>.html-ppt-editor</code>。远程端不能创建账号。</p>
+      <form id="setupForm" class="login-form" autocomplete="off">
+        <label>用户名<input id="setupUser" type="text" spellcheck="false" maxlength="32" placeholder="例如 admin 或 张三" required></label>
+        <label>显示名称（可选）<input id="setupName" type="text" maxlength="40" placeholder="显示在批注 / 讨论里"></label>
+        <label>密码（至少 4 位）<input id="setupPass" type="password" autocomplete="new-password" required></label>
+        <label>再输一次密码<input id="setupPass2" type="password" autocomplete="new-password" required></label>
+        <div class="login-error hidden" id="setupError"></div>
+        <button type="submit" class="btn primary login-btn">创建管理员并登录</button>
+      </form>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= -->
 <!-- 选择文稿（主页）                                                  -->
 <!-- ============================================================= -->
-<section id="pickerView" class="picker-view">
+<section id="pickerView" class="picker-view hidden">
   <header class="picker-top">
     <div class="brand">
       <div class="brand-mark"><span class="brand-mark-page"></span></div>
@@ -148,6 +190,9 @@
       <span class="save-state" id="saveState"><i class="state-dot"></i><span id="saveStateText">已保存</span></span>
     </div>
     <div class="tb-right">
+      <span class="user-chip" id="userChip" title="当前登录账号"></span>
+      <button class="tb-link" id="btnAdminUsers" title="账号管理（仅本机管理员）" hidden>账号管理</button>
+      <button class="tb-link" id="btnLogout" title="退出登录">退出</button>
       <button class="tb-icon-btn" id="btnBackups" title="历史备份与恢复"><svg class="ic"><use href="#i-history"></use></svg></button>
       <button class="tb-icon-btn" id="btnHelp" title="快捷键与使用帮助"><svg class="ic"><use href="#i-help"></use></svg></button>
       <button class="tb-btn ghost" id="btnSave" title="保存 (Ctrl+S)"><svg class="ic"><use href="#i-save"></use></svg>保存</button>
@@ -447,8 +492,10 @@
     <!-- 右侧：属性面板 -->
     <aside class="right-panel">
       <div class="rp-tabs">
-        <button class="rp-tab" data-rtab="obj">对象属性</button>
+        <button class="rp-tab" data-rtab="obj">对象</button>
         <button class="rp-tab active" data-rtab="slide">幻灯片</button>
+        <button class="rp-tab" data-rtab="notes">批注</button>
+        <button class="rp-tab" data-rtab="discuss">讨论</button>
       </div>
 
       <div class="rp-body" id="rpObj">
@@ -549,6 +596,32 @@
           <button class="btn ghost sm" id="slideDupBtn">复制当前页</button>
           <button class="btn ghost sm" id="slideDelBtn">删除当前页</button>
         </div>
+      </div>
+
+      <div class="rp-body hidden" id="rpNotes">
+        <div class="rp-lead">批注 / 备注只显示在编辑器侧栏，不写进幻灯片 HTML，<b>放映时不显示</b>。</div>
+        <div class="collab-compose">
+          <div class="anno-kind-row">
+            <label><input type="radio" name="annoKind" value="comment" checked> 批注框</label>
+            <label><input type="radio" name="annoKind" value="note"> 备注框</label>
+          </div>
+          <label class="anno-anchor-check"><input type="checkbox" id="annoAnchor" checked> 批注关联当前选中对象（未选中则仅按页）</label>
+          <textarea id="annoText" rows="3" placeholder="写批注 / 备注……（Ctrl+Enter 添加）"></textarea>
+          <div class="collab-compose-foot"><span class="muted" id="annoCount"></span><button class="btn primary sm" id="btnAddAnno">添加</button></div>
+        </div>
+        <div id="annoList" class="anno-list"></div>
+      </div>
+
+      <div class="rp-body hidden" id="rpDiscuss">
+        <div class="rp-lead">这套演示的讨论区（所有登录账号可见）。</div>
+        <div class="collab-compose">
+          <textarea id="discussText" rows="3" placeholder="在讨论区说点什么……（Ctrl+Enter 发表）"></textarea>
+          <div class="collab-compose-foot">
+            <label class="discuss-cite"><input type="checkbox" id="discussCite"> 引用当前页</label>
+            <button class="btn primary sm" id="btnPostDiscuss">发表</button>
+          </div>
+        </div>
+        <div id="discussList" class="discuss-list"></div>
       </div>
     </aside>
   </div>

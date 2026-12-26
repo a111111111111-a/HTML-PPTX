@@ -1,6 +1,6 @@
 // 端到端：保存产生备份 → 历史备份弹窗 → 恢复旧版本
 import { Edge, sleep } from './cdp.mjs';
-import { ensureSandbox } from './sandbox.mjs';
+import { ensureSandbox, ensureLogin } from './sandbox.mjs';
 import fs from 'node:fs';
 
 ensureSandbox(true);
@@ -16,6 +16,7 @@ function check(name, cond, extra) {
 const edge = await new Edge({ port: 9337 }).launch();
 try {
   await edge.goto(BASE);
+  await ensureLogin(edge, BASE);
   await edge.waitFor('document.querySelectorAll(".deck-card").length > 0');
   await edge.eval('document.querySelector(".deck-card[data-id=\\"deck-3k\\"]").click()');
   await edge.waitFor('!document.querySelector("#editorView").classList.contains("hidden")');

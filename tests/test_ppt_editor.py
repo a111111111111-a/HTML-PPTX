@@ -324,6 +324,19 @@ class DiscoveryAndSaveTests(TempFixture):
 # ---------------------------------------------------------------------------
 
 
+def _auth_setup_admin(base_url: str, username: str = "tester", password: str = "test-password") -> str:
+    """在本机（测试请求来自回环 + Host 127.0.0.1）初始化一个管理员账号，返回 Cookie 对。"""
+    payload = {"username": username, "display_name": "Tester", "password": password}
+    req = urllib.request.Request(
+        base_url.rstrip("/") + "/api/auth/setup",
+        data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        assert r.status == 200
+        cookie = r.headers.get("Set-Cookie", "")
+        return cookie.split(";", 1)[0]
+
+
 class ServerTests(TempFixture):
     def setUp(self):
         super().setUp()
@@ -332,6 +345,7 @@ class ServerTests(TempFixture):
         self.server, self.url = SRV.create_server(self.root, 0)
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self.thread.start()
+        self.cookie = _auth_setup_admin(self.url)
 
     def tearDown(self):
         self.server.shutdown()
@@ -340,7 +354,10 @@ class ServerTests(TempFixture):
         super().tearDown()
 
     def _get(self, path):
-        with urllib.request.urlopen(self.url.rstrip("/") + path, timeout=5) as r:
+        req = urllib.request.Request(self.url.rstrip("/") + path)
+        if getattr(self, "cookie", None):
+            req.add_header("Cookie", self.cookie)
+        with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, r.read(), dict(r.headers)
 
     def _post(self, path, payload, token=None):
@@ -349,6 +366,8 @@ class ServerTests(TempFixture):
         req.add_header("Content-Type", "application/json")
         if token is not None:
             req.add_header("X-Editor-Token", token)
+        if getattr(self, "cookie", None):
+            req.add_header("Cookie", self.cookie)
         with urllib.request.urlopen(req, timeout=10) as r:
             return r.status, json.loads(r.read().decode("utf-8"))
 
@@ -367,6 +386,110 @@ class ServerTests(TempFixture):
         self.assertEqual(len(deck["slides"]), 2)
         self.assertTrue(deck["baseUrl"].startswith("/raw/deck-a/"))
         self.assertTrue(deck["shellUrl"].endswith("/index.html"))
+
+    def test_auth_gate_and_login(self):
+        base = self.url.rstrip("/")
+        # 未登录：API 与 /raw/ 都 401
+        for p in ("/api/bootstrap", "/api/deck?id=deck-a", "/raw/deck-a/slides/a.html"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(base + p, timeout=5)
+            self.assertEqual(ctx.exception.code, 401, p)
+        with urllib.request.urlopen(base + "/api/auth/status", timeout=5) as r:
+            st = json.loads(r.read())
+        self.assertFalse(st["authenticated"])
+        self.assertFalse(st["needsSetup"])
+        self.assertTrue(st["isLocal"])
+        # 错误密码 → 401
+        req = urllib.request.Request(base + "/api/auth/login",
+                                     data=json.dumps({"username": "tester", "password": "wrong"}).encode(),
+                                     method="POST", headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 401)
+        # 正确密码 → 下发 HttpOnly 会话 Cookie，bootstrap 带 user / canManageUsers
+        req = urllib.request.Request(base + "/api/auth/login",
+                                     data=json.dumps({"username": "tester", "password": "test-password"}).encode(),
+                                     method="POST", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            cookie = r.headers.get("Set-Cookie", "").split(";", 1)[0]
+        self.assertIn("html_ppt_sid=", cookie)
+        with urllib.request.urlopen(urllib.request.Request(base + "/api/bootstrap", headers={"Cookie": cookie}), timeout=5) as r:
+            boot = json.loads(r.read())
+        self.assertEqual(boot["user"]["username"], "tester")
+        self.assertTrue(boot["canManageUsers"])
+        self.assertIn("token", boot)
+
+    def test_admin_local_only_users_collab_and_audit(self):
+        base = self.url.rstrip("/")
+        token = json.loads(self._get("/api/bootstrap")[1])["token"]
+        # 远程 Host（端口转发 / 隧道）即使已登录管理员也不能建号
+        req = urllib.request.Request(base + "/api/admin/users",
+                                     data=json.dumps({"username": "remote1", "password": "pass-1234"}).encode(),
+                                     method="POST",
+                                     headers={"Content-Type": "application/json", "X-Editor-Token": token,
+                                              "Cookie": self.cookie, "Host": "evil.example:8765"})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+        # 本机管理员通过 UI 对应接口创建普通账号 bob
+        status, res = self._post("/api/admin/users",
+                                 {"username": "bob", "display_name": "Bob", "password": "bob-pass-1234", "role": "user"}, token)
+        self.assertEqual(res["user"]["username"], "bob")
+        # bob 登录
+        req = urllib.request.Request(base + "/api/auth/login",
+                                     data=json.dumps({"username": "bob", "password": "bob-pass-1234"}).encode(),
+                                     method="POST", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            bob_cookie = r.headers.get("Set-Cookie", "").split(";", 1)[0]
+        with urllib.request.urlopen(urllib.request.Request(base + "/api/bootstrap", headers={"Cookie": bob_cookie}), timeout=5) as r:
+            bob_boot = json.loads(r.read())
+        bob_token = bob_boot["token"]
+        self.assertFalse(bob_boot["canManageUsers"])
+        # 普通成员不能管理账号
+        req = urllib.request.Request(base + "/api/admin/users",
+                                     data=json.dumps({"username": "x", "password": "xxxx"}).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "X-Editor-Token": bob_token,
+                                              "Cookie": bob_cookie})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+
+        def bob_post(path, payload):
+            req = urllib.request.Request(base + path, data=json.dumps(payload).encode(), method="POST",
+                                         headers={"Content-Type": "application/json", "X-Editor-Token": bob_token,
+                                                  "Cookie": bob_cookie})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.loads(r.read())
+
+        # 讨论区 + 批注 / 备注
+        bob_post("/api/discussions", {"deck": "deck-a", "text": "讨论内容", "slide": 0})
+        bob_post("/api/annotations", {"deck": "deck-a", "slide": 0, "kind": "note", "text": "备注内容", "anchor": None})
+        with urllib.request.urlopen(urllib.request.Request(base + "/api/collab?deck=deck-a", headers={"Cookie": bob_cookie}), timeout=5) as r:
+            col = json.loads(r.read())
+        self.assertEqual(len(col["discussions"]), 1)
+        self.assertEqual(col["annotations"][0]["kind"], "note")
+        # 保存 → 修改日志
+        bob_post("/api/save", {"id": "deck-a", "slides": [{"label": "x", "html": "<html><body>hi</body></html>"}],
+                              "summary": "测试修改"})
+        entries = [json.loads(line) for line in
+                   (self.root / ".html-ppt-editor" / "audit.log").read_text(encoding="utf-8").splitlines()]
+        acts = [(e["action"], e["user"]) for e in entries]
+        self.assertIn(("admin.user.create", "tester"), acts)
+        self.assertIn(("discussion.add", "bob"), acts)
+        self.assertIn(("annotation.add", "bob"), acts)
+        self.assertIn(("save", "bob"), acts)
+        save_entry = [e for e in entries if e["action"] == "save" and e["user"] == "bob"][-1]
+        self.assertEqual(save_entry["detail"]["deck"], "deck-a")
+        self.assertEqual(save_entry["detail"]["summary"], "测试修改")
+        # 讨论 / 批注 / 备注没有写进幻灯片 HTML → 放映时不显示
+        for html_file in (self.root / "deck-a").rglob("*.html"):
+            html = html_file.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn("讨论内容", html)
+            self.assertNotIn("备注内容", html)
+        # 密码不明文保存
+        users_raw = (self.root / ".html-ppt-editor" / "users.json").read_text(encoding="utf-8")
+        self.assertNotIn("bob-pass-1234", users_raw)
+        self.assertNotIn("test-password", users_raw)
 
     def test_save_requires_token(self):
         status, body, _ = self._get("/api/bootstrap")
@@ -637,6 +760,7 @@ class ServerInitialDeckTests(TempFixture):
         self.thread = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self.thread.start()
+        self.cookie = _auth_setup_admin(self.url)
 
     def tearDown(self):
         self.server.shutdown()
@@ -645,14 +769,20 @@ class ServerInitialDeckTests(TempFixture):
         super().tearDown()
 
     def _get(self, path):
-        with urllib.request.urlopen(self.url.rstrip("/") + path, timeout=5) as r:
+        req = urllib.request.Request(self.url.rstrip("/") + path)
+        if getattr(self, "cookie", None):
+            req.add_header("Cookie", self.cookie)
+        with urllib.request.urlopen(req, timeout=5) as r:
             return json.loads(r.read().decode("utf-8"))
 
     def _post(self, path, payload, token):
+        headers = {"Content-Type": "application/json", "X-Editor-Token": token}
+        if getattr(self, "cookie", None):
+            headers["Cookie"] = self.cookie
         req = urllib.request.Request(
             self.url.rstrip("/") + path,
             data=json.dumps(payload).encode("utf-8"), method="POST",
-            headers={"Content-Type": "application/json", "X-Editor-Token": token})
+            headers=headers)
         with urllib.request.urlopen(req, timeout=5) as r:
             return json.loads(r.read().decode("utf-8"))
 

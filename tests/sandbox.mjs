@@ -21,3 +21,24 @@ export function ensureSandbox(force = false) {
   }
   return SANDBOX;
 }
+
+export const TEST_USER = { username: 'e2e', display_name: 'E2E 测试', password: 'e2e-pass-1234' };
+
+/**
+ * E2E 登录辅助：在页面上下文里调用 /api/auth/status → （首次）setup 或 login，
+ * 成功拿到 HttpOnly Cookie 后重新载入页面进入应用。账号只在本机（127.0.0.1）创建。
+ */
+export async function ensureLogin(edge, base = 'http://127.0.0.1:8765/', user = TEST_USER) {
+  const st = await edge.eval(`fetch('/api/auth/status').then(r => r.json())`);
+  if (st.authenticated) return st.user;
+  const path = (st.needsSetup && st.isLocal) ? '/api/auth/setup' : '/api/auth/login';
+  const body = path === '/api/auth/setup'
+    ? { username: user.username, display_name: user.display_name, password: user.password }
+    : { username: user.username, password: user.password };
+  const res = await edge.eval(
+    `fetch(${JSON.stringify(path)}, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(${JSON.stringify(body)}) })` +
+    `.then(async r => ({ status: r.status, data: await r.json() }))`);
+  if (res.status !== 200) throw new Error('E2E 登录失败（' + path + '）：' + JSON.stringify(res));
+  await edge.goto(base);
+  return res.data.user;
+}

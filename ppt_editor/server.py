@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 
 from . import __version__
+from . import collab as collablib
 from . import decks as decklib
 from . import updater as updaterlib
 
@@ -72,6 +73,14 @@ class AppState:
         self.allowed_root = self.root
         self.token = token
         self.lock = threading.RLock()
+        # 协作数据（账号 / 会话 / 操作日志 / 讨论 / 批注）放在启动目录的隐藏目录里
+        self.data_dir = self.allowed_root / collablib.DATA_DIRNAME
+        try:
+            self.collab = collablib.CollabStore(self.data_dir)
+        except OSError:
+            import tempfile
+            self.data_dir = Path(tempfile.gettempdir()) / "html-ppt-editor-data"
+            self.collab = collablib.CollabStore(self.data_dir)
         # 启动时通过磁盘路径直接指定某份 HTML 时，网页会跳过选择页自动打开它
         self.initial_deck: str | None = None
         # 最近一次在网页中打开的文稿 ID（自动更新重启后用于恢复当前演示）
@@ -240,10 +249,12 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _send_json(self, obj, status: int = 200) -> None:
+    def _send_json(self, obj, status: int = 200, extra: dict | None = None) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self._send_bytes(status, body, "application/json; charset=utf-8",
-                         {"Cache-Control": "no-store"})
+        headers = {"Cache-Control": "no-store"}
+        if extra:
+            headers.update(extra)
+        self._send_bytes(status, body, "application/json; charset=utf-8", headers)
 
     def _send_error_json(self, status: int, message: str) -> None:
         self._send_json({"error": message}, status)
@@ -270,6 +281,77 @@ class Handler(BaseHTTPRequestHandler):
         token = self.headers.get("X-Editor-Token") or ""
         return bool(token) and secrets.compare_digest(token, self.server.state.token)
 
+    # -- 登录 / 会话 / 本机判定 -------------------------------------------
+    def _cookie_token(self):
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            name, sep, value = part.strip().partition("=")
+            if sep and name == collablib.SESSION_COOKIE:
+                return value.strip()
+        return None
+
+    def _current_user(self):
+        store = self.server.state.collab
+        return store.get_session_user(self._cookie_token())
+
+    def _hostname(self) -> str:
+        host = (self.headers.get("Host") or "").strip().lower()
+        if not host:
+            return ""
+        if host.startswith("["):
+            return host.split("]", 1)[0] + "]"
+        return host.split(":", 1)[0]
+
+    def _is_local_request(self) -> bool:
+        """本机请求：客户端地址是回环 + Host 是 localhost / 127.0.0.1（防止通过端口转发 / 隧道远程建号）。"""
+        addr = (self.client_address[0] if self.client_address else "") or ""
+        return addr in ("127.0.0.1", "::1") and self._hostname() in ("127.0.0.1", "localhost", "::1", "[::1]")
+
+    def _origin_ok(self) -> bool:
+        """浏览器 POST 的 Origin 校验：有 Origin 时必须与 Host 同源；没有 Origin 的非浏览器请求允许（另有 token 校验）。"""
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        if origin == "null":
+            return False
+        try:
+            netloc = (urllib.parse.urlsplit(origin).netloc or "").lower()
+        except ValueError:
+            return False
+        return netloc == (self.headers.get("Host") or "").strip().lower()
+
+    def _auth_status(self) -> dict:
+        user = self._current_user()
+        store = self.server.state.collab
+        local = self._is_local_request()
+        return {
+            "authenticated": bool(user),
+            "user": user,
+            "needsSetup": store.user_count() == 0,
+            "isLocal": local,
+            "canManageUsers": bool(user and local and user.get("role") == "admin"),
+        }
+
+    @staticmethod
+    def _session_cookie(token: str) -> str:
+        return (f"{collablib.SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; "
+                f"Max-Age={collablib.SESSION_TTL}")
+
+    @staticmethod
+    def _clear_cookie() -> str:
+        return f"{collablib.SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+
+    def _admin_local_gate(self):
+        """管理员 + 本机请求才可管理账号。返回 (user, None) 或 (None, (status, message))。"""
+        user = self._current_user()
+        if not user:
+            return None, (401, "未登录或登录已过期，请刷新页面登录")
+        if not self._is_local_request():
+            return None, (403, "账号只能在运行本机的服务端创建 / 管理（远程端不能创建账号）")
+        if user.get("role") != "admin":
+            return None, (403, "需要管理员账号")
+        return user, None
+
     # -- 路由 -------------------------------------------------------------
     def do_GET(self):  # noqa: N802
         try:
@@ -277,6 +359,8 @@ class Handler(BaseHTTPRequestHandler):
         except decklib.DeckNotFound as exc:
             self._send_error_json(404, str(exc))
         except decklib.DeckError as exc:
+            self._send_error_json(400, str(exc))
+        except collablib.CollabError as exc:
             self._send_error_json(400, str(exc))
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -289,6 +373,8 @@ class Handler(BaseHTTPRequestHandler):
         except decklib.DeckNotFound as exc:
             self._send_error_json(404, str(exc))
         except decklib.DeckError as exc:
+            self._send_error_json(400, str(exc))
+        except collablib.CollabError as exc:
             self._send_error_json(400, str(exc))
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -314,9 +400,24 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/health":
             return self._send_json({"ok": True, "version": __version__})
+        if path == "/api/auth/status":
+            return self._send_json(self._auth_status())
+
+        # 除登录状态 / health / 静态资源外，所有 API 与 /raw/ 文件都需要登录
+        user = None
+        if path.startswith("/api/") or path.startswith("/raw/"):
+            user = self._current_user()
+            if not user:
+                return self._send_error_json(401, "未登录或登录已过期，请刷新页面登录")
+
         if path == "/api/bootstrap":
             with state.lock:
-                return self._send_json(_bootstrap_payload(state))
+                payload = _bootstrap_payload(state)
+            local = self._is_local_request()
+            payload["user"] = user
+            payload["isLocal"] = local
+            payload["canManageUsers"] = bool(local and user.get("role") == "admin")
+            return self._send_json(payload)
         if path == "/api/deck":
             deck_id = (query.get("id") or [""])[0]
             with state.lock:
@@ -341,6 +442,29 @@ class Handler(BaseHTTPRequestHandler):
                     round(time.time() - state.client_heartbeat, 1) if state.client_heartbeat else None
                 ),
             })
+        if path == "/api/collab":
+            # 讨论区 + 批注/备注（按 deck 分组；独立数据文件，不在幻灯片 HTML 里 → 放映时不显示）
+            deck_id = (query.get("deck") or [""])[0]
+            if not deck_id:
+                raise decklib.DeckError("缺少文稿 ID")
+            return self._send_json({
+                "discussions": state.collab.list_discussions(deck_id),
+                "annotations": state.collab.list_annotations(deck_id),
+            })
+        if path == "/api/admin/users":
+            admin, err = self._admin_local_gate()
+            if err:
+                return self._send_error_json(*err)
+            return self._send_json({"users": state.collab.list_users()})
+        if path == "/api/audit":
+            admin, err = self._admin_local_gate()
+            if err:
+                return self._send_error_json(*err)
+            try:
+                limit = int((query.get("limit") or ["100"])[0])
+            except ValueError:
+                limit = 100
+            return self._send_json({"entries": state.collab.recent_audit(limit)})
         if path == "/api/listdirs":
             # 目录浏览只允许在启动时指定的目录（allowed_root）以内
             return self._send_json(_list_dirs((query.get("path") or [""])[0], state.allowed_root))
@@ -369,17 +493,78 @@ class Handler(BaseHTTPRequestHandler):
             return self._serve_raw(rel)
         self._send_error_json(404, "接口不存在")
 
+    def _route_auth_post(self, path: str):
+        """登录 / 初始化管理员 / 退出（不需要 X-Editor-Token，但同源 Origin 已校验）。"""
+        state: AppState = self.server.state
+        store = state.collab
+        data = self._read_json()
+
+        if path == "/api/auth/login":
+            username = str(data.get("username") or "").strip()
+            password = str(data.get("password") or "")
+            found = store.verify_user(username, password)
+            if not found:
+                store.audit("auth.login.fail", username, {"ip": self.client_address[0]})
+                time.sleep(0.12)
+                return self._send_error_json(401, "用户名或密码不正确")
+            token = store.create_session(username)
+            store.audit("auth.login", username, {})
+            return self._send_json({"ok": True, "user": collablib.public_user(found)},
+                                   extra={"Set-Cookie": self._session_cookie(token)})
+
+        if path == "/api/auth/logout":
+            token = self._cookie_token()
+            u = store.get_session_user(token)
+            if token:
+                store.delete_session(token)
+            if u:
+                store.audit("auth.logout", u["username"], {})
+            return self._send_json({"ok": True}, extra={"Set-Cookie": self._clear_cookie()})
+
+        if path == "/api/auth/setup":
+            if not self._is_local_request():
+                return self._send_error_json(403, "账号只能在运行本机的服务端创建")
+            if store.user_count() != 0:
+                return self._send_error_json(400, "已存在账号，请直接登录")
+            username = str(data.get("username") or "").strip()
+            password = str(data.get("password") or "")
+            display = str(data.get("display_name") or "").strip() or username
+            try:
+                user = store.create_user(username, password, display, role="admin", actor="setup")
+            except collablib.CollabError as exc:
+                return self._send_error_json(400, str(exc))
+            token = store.create_session(username)
+            store.audit("admin.user.create", username,
+                        {"username": username, "role": "admin", "setup": True})
+            return self._send_json({"ok": True, "user": collablib.public_user(user)},
+                                   extra={"Set-Cookie": self._session_cookie(token)})
+
+        return self._send_error_json(404, "接口不存在")
+
     def _route_post(self):
-        if not self._check_token():
-            return self._send_error_json(403, "缺少或无效的编辑器令牌（请刷新页面）")
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         state: AppState = self.server.state
+
+        # 登录 / 初始化 / 退出：未登录时还没有 X-Editor-Token，单独处理（仍校验同源 Origin）
+        if path.startswith("/api/auth/"):
+            if not self._origin_ok():
+                return self._send_error_json(403, "跨站请求被拒绝")
+            return self._route_auth_post(path)
+
+        if not self._check_token():
+            return self._send_error_json(403, "缺少或无效的编辑器令牌（请刷新页面）")
+        if not self._origin_ok():
+            return self._send_error_json(403, "跨站请求被拒绝")
+        user = self._current_user()
+        if not user:
+            return self._send_error_json(401, "未登录或登录已过期，请刷新页面登录")
         data = self._read_json()
 
         if path == "/api/root":
             raw = str(data.get("path") or "")
             with state.lock:
+                old_root = str(state.root)
                 probe = Path(raw).expanduser() if raw else state.root
                 if not probe.is_absolute():
                     probe = state.root / probe
@@ -396,6 +581,12 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     state.set_root(raw)
                 payload = _bootstrap_payload(state)
+            state.collab.audit("root.switch", user["username"],
+                               {"from": old_root, "to": str(state.root)})
+            local = self._is_local_request()
+            payload["user"] = user
+            payload["isLocal"] = local
+            payload["canManageUsers"] = bool(local and user.get("role") == "admin")
             return self._send_json(payload)
 
         if path == "/api/save":
@@ -404,6 +595,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise decklib.DeckError("缺少文稿 ID")
             with state.lock:
                 result = decklib.save_deck(state.root, deck_id, data)
+            labels = [str(s.get("label") or "") for s in (data.get("slides") or []) if isinstance(s, dict)]
+            state.collab.audit("save", user["username"], {
+                "deck": deck_id,
+                "slides": len(labels),
+                "labels": labels[:40],
+                "summary": str(data.get("summary") or "")[:200],
+                "backup": result.get("backup"),
+            })
             return self._send_json(result)
 
         if path == "/api/backup/restore":
@@ -413,6 +612,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise decklib.DeckError("缺少文稿 ID")
             with state.lock:
                 result = decklib.restore_backup(state.root, deck_id, name)
+            state.collab.audit("backup.restore", user["username"],
+                               {"deck": deck_id, "backup": name})
             return self._send_json(result)
 
         if path == "/api/activity":
@@ -421,6 +622,87 @@ class Handler(BaseHTTPRequestHandler):
                 state.client_dirty = bool(data.get("dirty"))
                 state.client_heartbeat = time.time()
             return self._send_json({"ok": True})
+
+        if path == "/api/discussions":
+            deck_id = str(data.get("deck") or "")
+            if not deck_id:
+                raise decklib.DeckError("缺少文稿 ID")
+            slide = data.get("slide")
+            item = state.collab.add_discussion(deck_id, str(data.get("text") or ""), user,
+                                               slide if isinstance(slide, (int, float)) or (isinstance(slide, str) and slide.isdigit()) else None)
+            state.collab.audit("discussion.add", user["username"],
+                               {"deck": deck_id, "id": item["id"], "slide": item.get("slide")})
+            return self._send_json({"ok": True, "item": item})
+
+        if path == "/api/discussions/delete":
+            deck_id = str(data.get("deck") or "")
+            ok = state.collab.delete_discussion(deck_id, str(data.get("id") or ""), user)
+            if not ok:
+                raise decklib.DeckError("消息不存在")
+            state.collab.audit("discussion.delete", user["username"], {"deck": deck_id, "id": data.get("id")})
+            return self._send_json({"ok": True})
+
+        if path == "/api/annotations":
+            deck_id = str(data.get("deck") or "")
+            if not deck_id:
+                raise decklib.DeckError("缺少文稿 ID")
+            try:
+                slide = int(data.get("slide"))
+            except (TypeError, ValueError):
+                raise decklib.DeckError("缺少幻灯片页码")
+            kind = str(data.get("kind") or "comment")
+            anchor = data.get("anchor") if isinstance(data.get("anchor"), dict) else None
+            if anchor is not None:
+                # 只保留最小字段，防止前端传过大的对象
+                anchor = {
+                    "path": anchor.get("path") if isinstance(anchor.get("path"), list) else [],
+                    "tag": str(anchor.get("tag") or "")[:30],
+                    "snippet": str(anchor.get("snippet") or "")[:120],
+                }
+            item = state.collab.add_annotation(deck_id, slide, kind, str(data.get("text") or ""), user, anchor)
+            state.collab.audit("annotation.add", user["username"],
+                               {"deck": deck_id, "id": item["id"], "slide": slide, "kind": item["kind"]})
+            return self._send_json({"ok": True, "item": item})
+
+        if path == "/api/annotations/delete":
+            deck_id = str(data.get("deck") or "")
+            ok = state.collab.delete_annotation(deck_id, str(data.get("id") or ""), user)
+            if not ok:
+                raise decklib.DeckError("批注不存在")
+            state.collab.audit("annotation.delete", user["username"], {"deck": deck_id, "id": data.get("id")})
+            return self._send_json({"ok": True})
+
+        if path.startswith("/api/admin/"):
+            admin, err = self._admin_local_gate()
+            if err:
+                return self._send_error_json(*err)
+            if path == "/api/admin/users":
+                username = str(data.get("username") or "").strip()
+                password = str(data.get("password") or "")
+                display = str(data.get("display_name") or "").strip() or username
+                role = "admin" if data.get("role") == "admin" else "user"
+                created = state.collab.create_user(username, password, display, role, actor=admin["username"])
+                state.collab.audit("admin.user.create", admin["username"],
+                                   {"username": username, "role": role, "display_name": display})
+                return self._send_json({"ok": True, "user": collablib.public_user(created)})
+            if path == "/api/admin/users/password":
+                username = str(data.get("username") or "")
+                state.collab.set_password(username, str(data.get("password") or ""))
+                state.collab.audit("admin.user.password", admin["username"], {"username": username})
+                return self._send_json({"ok": True})
+            if path == "/api/admin/users/delete":
+                username = str(data.get("username") or "")
+                if username == admin["username"]:
+                    raise decklib.DeckError("不能删除当前登录的账号")
+                target = state.collab.get_user(username)
+                if not target:
+                    raise decklib.DeckError("账号不存在")
+                if target.get("role") == "admin" and state.collab.admin_count() <= 1:
+                    raise decklib.DeckError("至少需要保留一个管理员账号")
+                state.collab.delete_user(username)
+                state.collab.audit("admin.user.delete", admin["username"], {"username": username})
+                return self._send_json({"ok": True})
+            return self._send_error_json(404, "接口不存在")
 
         self._send_error_json(404, "接口不存在")
 

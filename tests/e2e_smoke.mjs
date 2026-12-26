@@ -1,6 +1,6 @@
 // 冒烟：打开主页 → 打开 deck-3k → 等画布加载 → 截图
 import { Edge, sleep } from './cdp.mjs';
-import { ensureSandbox } from './sandbox.mjs';
+import { ensureSandbox, ensureLogin } from './sandbox.mjs';
 import fs from 'node:fs';
 
 ensureSandbox(false);
@@ -10,6 +10,7 @@ const SHOTS = 'docs/screenshots';
 const edge = await new Edge({ port: 9335 }).launch();
 try {
   await edge.goto(BASE);
+  await ensureLogin(edge, BASE);
   await edge.waitFor('document.querySelectorAll(".deck-card").length > 0');
   const overview = await edge.eval(`({
     cards: [...document.querySelectorAll('.deck-card')].map(c => ({id: c.dataset.id, title: c.querySelector('.deck-title').textContent.trim()})),
